@@ -45,6 +45,14 @@
       {
         "command": "heph.v1.lsp.restart",
         "title": "heph: restart language server"
+      },
+      {
+        "command": "heph.v1.copyTargetAddress",
+        "title": "heph: copy target address"
+      },
+      {
+        "command": "heph.v1.autoFetch.toggle",
+        "title": "heph: pause/resume automatic target listing"
       }
     ],
     "languages": [
@@ -162,6 +170,11 @@
           "type": "string",
           "default": "",
           "description": "heph binary path used in v1 mode (language server, .hephconfig schema), will default to the system-installed heph"
+        },
+        "heph.v1.copyAddr.codelens": {
+          "type": "boolean",
+          "default": true,
+          "description": "v1: show a code lens on each call that declares targets in BUILD files, to copy their addresses. Paused automatic target listing (status bar) leaves one on-demand lens per file"
         }
       }
     },
@@ -182,6 +195,14 @@
         {
           "command": "heph.v1.lsp.restart",
           "when": "heph.mode == 'v1'"
+        },
+        {
+          "command": "heph.v1.copyTargetAddress",
+          "when": "heph.mode == 'v1'"
+        },
+        {
+          "command": "heph.v1.autoFetch.toggle",
+          "when": "heph.mode == 'v1'"
         }
       ],
       "editor/title": [
@@ -189,6 +210,20 @@
           "when": "heph.hasRunConfigs",
           "command": "heph.editorRunConfigs",
           "group": "navigation"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "heph.v1.copyTargetAddress",
+          "when": "heph.mode == 'v1'",
+          "group": "6_copypath@90"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "heph.v1.copyTargetAddress",
+          "when": "heph.mode == 'v1' && editorLangId == hephbuild",
+          "group": "9_cutcopypaste@90"
         }
       ]
     },

@@ -8,6 +8,7 @@ import {
   ServerOptions,
 } from "vscode-languageclient/node";
 import { bin } from "./bin";
+import { HephActivity } from "./activity";
 
 // The heph CLI hosts the language server, speaking LSP over stdio:
 // `heph tool build-lsp`.
@@ -20,7 +21,10 @@ export class HephLanguageClient {
   // is still tearing down a failed client.
   private pending: Promise<void> = Promise.resolve();
 
-  constructor(private readonly output: vscode.OutputChannel) {}
+  constructor(
+    private readonly output: vscode.OutputChannel,
+    private readonly activity: HephActivity
+  ) {}
 
   // The default error handler restarts the server up to 4 times on crash and
   // force-logs each failure to the extension host. For a server that dies
@@ -55,6 +59,22 @@ export class HephLanguageClient {
       // Swallow the client's default "initialization failed" popup; we surface
       // our own message with a pointer to the output channel instead.
       initializationFailedHandler: () => false,
+      // Document symbols are requested automatically (outline, breadcrumbs,
+      // sticky scroll, the copy-address lenses), and each makes heph list the
+      // document's targets: they go through the activity, which shows them
+      // and pauses them.
+      middleware: {
+        provideDocumentSymbols: (document, token, next) => {
+          if (this.activity.paused) {
+            return [];
+          }
+          return this.activity.track(
+            `targets of ${vscode.workspace.asRelativePath(document.uri)}`,
+            { auto: true, token },
+            async (t) => (await next(document, t)) ?? undefined
+          );
+        },
+      },
       synchronize: {
         fileEvents: vscode.workspace.createFileSystemWatcher("**/BUILD*"),
       },
@@ -66,6 +86,18 @@ export class HephLanguageClient {
       serverOptions,
       clientOptions
     );
+  }
+
+  // The client to send requests through, running or still starting (a
+  // request then waits for the start). There is none after a failed start,
+  // until `heph.v1.lsp.restart`.
+  requestClient(): LanguageClient {
+    if (!this.client) {
+      throw new Error(
+        'heph language server is not running; run "heph: restart language server"'
+      );
+    }
+    return this.client;
   }
 
   start(): Promise<void> {
