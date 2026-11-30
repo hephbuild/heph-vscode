@@ -31,7 +31,10 @@ exit 2
 // A throwaway workspace whose settings point `heph.bin1` at the binary under
 // test: the fake above, or a real heph1 named by $HEPH_TEST_BIN.
 function makeWorkspace(): { dir: string; expectedKeys: string[]; fakeBin?: string } {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'heph-vscode-test-'));
+	// Resolved: heph takes its root from the resolved working directory and
+	// refuses, or misnames, a document reached through a symlink (macOS's
+	// /tmp is one), which this suite is not about.
+	const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'heph-vscode-test-')));
 
 	let bin = process.env.HEPH_TEST_BIN;
 	let expectedKeys = ['version', 'caches'];
@@ -42,7 +45,28 @@ function makeWorkspace(): { dir: string; expectedKeys: string[]; fakeBin?: strin
 		expectedKeys = ['version', 'hephFixtureKey'];
 	}
 
-	fs.writeFileSync(path.join(dir, '.hephconfig'), '');
+	// A real heph also serves a BUILD package to the language server tests:
+	// the buildfile and exec plugins, and calls declaring one target and
+	// several. The fake cannot serve the language server, so it gets neither.
+	if (fakeBin) {
+		fs.writeFileSync(path.join(dir, '.hephconfig'), '');
+	} else {
+		fs.writeFileSync(path.join(dir, '.hephconfig'), 'plugins:\n  - builtin: buildfile\n  - builtin: exec\n');
+		fs.mkdirSync(path.join(dir, 'app'));
+		fs.writeFileSync(
+			path.join(dir, 'app', 'BUILD'),
+			[
+				'target(name = "a", driver = "exec", cmd = "true")',
+				'',
+				'def many():',
+				'    for n in ["x", "y", "z"]:',
+				'        target(name = n, driver = "exec", cmd = "true")',
+				'',
+				'many()',
+				'',
+			].join('\n')
+		);
+	}
 	fs.writeFileSync(path.join(dir, 'ci.hephconfig'), '');
 	fs.mkdirSync(path.join(dir, '.vscode'));
 	fs.writeFileSync(

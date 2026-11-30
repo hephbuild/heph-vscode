@@ -1,6 +1,16 @@
 import * as vscode from "vscode";
 import { HephLanguageClient } from "./lsp";
 import { ConfigSchemaProvider } from "./configschema";
+import {
+  AddrItem,
+  COMMAND as COPY_TARGET_ADDRESS,
+  COPY_COMMAND,
+  CopyAddressCodeLens,
+  CopyTargetAddress,
+  PICK_COMMAND,
+  copyAddress,
+} from "./copyaddr";
+import { HephActivity, TOGGLE_COMMAND } from "./activity";
 
 export function activate(context: vscode.ExtensionContext) {
   console.log("heph-vscode (v1) is now active!");
@@ -8,7 +18,13 @@ export function activate(context: vscode.ExtensionContext) {
   const output = vscode.window.createOutputChannel("heph Language Server");
   context.subscriptions.push(output);
 
-  const lsp = new HephLanguageClient(output);
+  const activity = new HephActivity(context.workspaceState);
+  context.subscriptions.push(
+    activity,
+    vscode.commands.registerCommand(TOGGLE_COMMAND, () => activity.setPaused(!activity.paused))
+  );
+
+  const lsp = new HephLanguageClient(output, activity);
   context.subscriptions.push(
     new vscode.Disposable(() => {
       void lsp.stop();
@@ -48,6 +64,23 @@ export function activate(context: vscode.ExtensionContext) {
         await reportFailure("heph: failed to restart language server", err);
       }
     })
+  );
+
+  const copyTargetAddress = new CopyTargetAddress(lsp, activity, reportFailure);
+  context.subscriptions.push(
+    vscode.commands.registerCommand(COPY_TARGET_ADDRESS, (uri?: vscode.Uri) =>
+      copyTargetAddress.run(uri)
+    ),
+    vscode.commands.registerCommand(COPY_COMMAND, (addr: string) => copyAddress(addr)),
+    vscode.commands.registerCommand(PICK_COMMAND, (items: AddrItem[]) =>
+      copyTargetAddress.pickFrom(items)
+    )
+  );
+
+  const lens = new CopyAddressCodeLens(lsp, activity);
+  context.subscriptions.push(
+    lens,
+    vscode.languages.registerCodeLensProvider({ language: "hephbuild" }, lens)
   );
 
   context.subscriptions.push(
