@@ -11,6 +11,12 @@ import {
   copyAddress,
 } from "./copyaddr";
 import { HephActivity, TOGGLE_COMMAND } from "./activity";
+import { DocumentForwarder } from "./docsync";
+import { FileActionsStore } from "./fileactions";
+import { ActionRunner } from "./runner";
+import { ActionCommands, ActionLensProvider } from "./actionui";
+import { HephTests } from "./testing";
+import { SessionsView, trackWindowFocus } from "./sessions";
 
 export function activate(context: vscode.ExtensionContext) {
   console.log("heph-vscode (v1) is now active!");
@@ -44,6 +50,23 @@ export function activate(context: vscode.ExtensionContext) {
       output.show(true);
     }
   };
+
+  // Before the start, so they see its `onDidStart`.
+  const forwarder = new DocumentForwarder(lsp);
+  const store = new FileActionsStore(lsp, activity, forwarder, output);
+  const runner = new ActionRunner(context.workspaceState, output);
+  const actionLens = new ActionLensProvider(store, activity);
+  context.subscriptions.push(
+    forwarder,
+    store,
+    runner,
+    actionLens,
+    vscode.languages.registerCodeLensProvider({ scheme: "file" }, actionLens),
+    new ActionCommands(store, runner, reportFailure),
+    new HephTests(store, runner),
+    new SessionsView(lsp, output),
+    trackWindowFocus(lsp)
+  );
 
   void lsp.start().catch((err) => {
     void reportFailure("heph: failed to start language server", err);

@@ -4,9 +4,11 @@ import * as path from 'path';
 
 import { downloadAndUnzipVSCode, runTests, runVSCodeCommand } from '@vscode/test-electron';
 
-// A stand-in for heph1 that only knows `tool config-schema`. Anything else
+// A stand-in for heph1 that knows `tool config-schema`, `inspect file --json`
+// (rows for pay/pay_test.go, none elsewhere) and `run` (logs its argv to
+// runs.log beside itself; exits 3 when an argument says FAIL). Anything else
 // (e.g. the language server's `tool build-lsp`) fails, which the extension
-// reports and otherwise ignores.
+// reports and otherwise ignores: file actions then come from `inspect file`.
 const FAKE_SCHEMA = {
 	$schema: 'https://json-schema.org/draft/2020-12/schema',
 	type: 'object',
@@ -17,7 +19,44 @@ const FAKE_SCHEMA = {
 	},
 };
 
+const run = (...args: string[]) => ['heph', 'run', '--force', ...args];
+const FAKE_ACTIONS = {
+	rows: [
+		{
+			addr: '//pay:test', action: 'test', label: 'test package', scope: 'file', source: 'disk',
+			command: run('//pay:test'), port_slots: [], command_text: 'heph run --force //pay:test',
+			env: {}, debug: null, truncated: false, symbols: [],
+		},
+		{
+			addr: '//pay:test_run', action: 'test', label: 'test file', scope: 'both', source: 'disk',
+			command: run('//pay:test_run', '--', '-test.run', '^(?:TestA|TestB)$'), port_slots: [],
+			env: {}, debug: null, truncated: false,
+			symbols: [
+				{ name: 'TestA', line: 2, label: 'run test', command: run('//pay:test_run', '--', '-test.run', '^TestA$'), port_slots: [] },
+				{ name: 'TestB', line: 6, label: 'run test', command: run('//pay:test_run', '--', '-test.run', 'FAIL'), port_slots: [] },
+			],
+		},
+	],
+	skipped: [{ addr: '//pay:xtest', reason: 'glob_miss', path: 'pay_test.go', files: ['x_test.go'] }],
+};
+
 const FAKE_HEPH = `#!/bin/sh
+if [ "$1" = "inspect" ] && [ "$2" = "file" ]; then
+	case "$3" in
+	*/pay/pay_test.go)
+		cat <<'EOF'
+${JSON.stringify(FAKE_ACTIONS)}
+EOF
+		;;
+	*) echo '{"rows":[],"skipped":[]}' ;;
+	esac
+	exit 0
+fi
+if [ "$1" = "run" ]; then
+	echo "$*" >> "$(dirname "$0")/runs.log"
+	case "$*" in *FAIL*) exit 3 ;; esac
+	exit 0
+fi
 if [ "$1" = "tool" ] && [ "$2" = "config-schema" ]; then
 	cat <<'EOF'
 ${JSON.stringify(FAKE_SCHEMA, null, 2)}
@@ -50,6 +89,11 @@ function makeWorkspace(): { dir: string; expectedKeys: string[]; fakeBin?: strin
 	// several. The fake cannot serve the language server, so it gets neither.
 	if (fakeBin) {
 		fs.writeFileSync(path.join(dir, '.hephconfig'), '');
+		fs.mkdirSync(path.join(dir, 'pay'));
+		fs.writeFileSync(
+			path.join(dir, 'pay', 'pay_test.go'),
+			['package pay', '', 'func TestA(t *testing.T) {', '}', '', '', 'func TestB(t *testing.T) {', '}', ''].join('\n')
+		);
 	} else {
 		fs.writeFileSync(path.join(dir, '.hephconfig'), 'plugins:\n  - builtin: buildfile\n  - builtin: exec\n');
 		fs.mkdirSync(path.join(dir, 'app'));

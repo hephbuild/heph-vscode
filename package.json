@@ -53,6 +53,48 @@
       {
         "command": "heph.v1.autoFetch.toggle",
         "title": "heph: pause/resume automatic target listing"
+      },
+      {
+        "command": "heph.runAction",
+        "title": "heph: run action"
+      },
+      {
+        "command": "heph.v1.actions.run",
+        "title": "heph: run or test this file…",
+        "icon": "$(play)"
+      },
+      {
+        "command": "heph.v1.actions.debug",
+        "title": "heph: debug this file…",
+        "icon": "$(debug-alt)"
+      },
+      {
+        "command": "heph.v1.actions.atCursor",
+        "title": "heph: run action at cursor…"
+      },
+      {
+        "command": "heph.v1.actions.rerun",
+        "title": "heph: rerun last action",
+        "icon": "$(debug-rerun)"
+      },
+      {
+        "command": "heph.v1.actions.pick",
+        "title": "heph: pick an action"
+      },
+      {
+        "command": "heph.v1.sessions.attach",
+        "title": "Attach",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "heph.v1.sessions.show",
+        "title": "Show",
+        "icon": "$(eye)"
+      },
+      {
+        "command": "heph.v1.sessions.refresh",
+        "title": "Refresh",
+        "icon": "$(refresh)"
       }
     ],
     "languages": [
@@ -117,6 +159,26 @@
             "description": "Force running the target"
           }
         }
+      },
+      {
+        "type": "heph-action",
+        "required": [
+          "addr"
+        ],
+        "properties": {
+          "addr": {
+            "type": "string",
+            "description": "Target address"
+          },
+          "action": {
+            "type": "string",
+            "description": "test, run or debug"
+          },
+          "runId": {
+            "type": "string",
+            "description": "Identifies one click"
+          }
+        }
       }
     ],
     "configuration": {
@@ -175,6 +237,11 @@
           "type": "boolean",
           "default": true,
           "description": "v1: show a code lens on each call that declares targets in BUILD files, to copy their addresses. Paused automatic target listing (status bar) leaves one on-demand lens per file"
+        },
+        "heph.v1.actions.codelens": {
+          "type": "boolean",
+          "default": true,
+          "description": "v1: show code lenses for the run, test and debug actions heph declares for a file (`heph.source` annotations). The editor title's Run menu and the Test Explorer offer the same actions without them"
         }
       }
     },
@@ -203,6 +270,42 @@
         {
           "command": "heph.v1.autoFetch.toggle",
           "when": "heph.mode == 'v1'"
+        },
+        {
+          "command": "heph.runAction",
+          "when": "false"
+        },
+        {
+          "command": "heph.v1.actions.pick",
+          "when": "false"
+        },
+        {
+          "command": "heph.v1.actions.run",
+          "when": "heph.mode == 'v1' && editorIsOpen"
+        },
+        {
+          "command": "heph.v1.actions.debug",
+          "when": "heph.mode == 'v1' && editorIsOpen"
+        },
+        {
+          "command": "heph.v1.actions.atCursor",
+          "when": "heph.mode == 'v1' && editorIsOpen"
+        },
+        {
+          "command": "heph.v1.actions.rerun",
+          "when": "heph.mode == 'v1' && heph.v1.actions.hasLast"
+        },
+        {
+          "command": "heph.v1.sessions.attach",
+          "when": "false"
+        },
+        {
+          "command": "heph.v1.sessions.show",
+          "when": "false"
+        },
+        {
+          "command": "heph.v1.sessions.refresh",
+          "when": "heph.mode == 'v1'"
         }
       ],
       "editor/title": [
@@ -224,6 +327,47 @@
           "command": "heph.v1.copyTargetAddress",
           "when": "heph.mode == 'v1' && editorLangId == hephbuild",
           "group": "9_cutcopypaste@90"
+        },
+        {
+          "command": "heph.v1.actions.atCursor",
+          "when": "heph.mode == 'v1' && resourceScheme == file && (resourcePath in heph.v1.actions.runPaths || resourcePath in heph.v1.actions.debugPaths || heph.v1.autoFetch.paused)",
+          "group": "heph@1"
+        }
+      ],
+      "editor/title/run": [
+        {
+          "command": "heph.v1.actions.run",
+          "when": "heph.mode == 'v1' && resourceScheme == file && (resourcePath in heph.v1.actions.runPaths || heph.v1.autoFetch.paused)",
+          "group": "navigation@1"
+        },
+        {
+          "command": "heph.v1.actions.debug",
+          "when": "heph.mode == 'v1' && resourceScheme == file && (resourcePath in heph.v1.actions.debugPaths || heph.v1.autoFetch.paused)",
+          "group": "navigation@2"
+        },
+        {
+          "command": "heph.v1.actions.rerun",
+          "when": "heph.mode == 'v1' && heph.v1.actions.hasLast",
+          "group": "navigation@3"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "heph.v1.sessions.refresh",
+          "when": "view == heph.v1.sessions",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "heph.v1.sessions.attach",
+          "when": "view == heph.v1.sessions && viewItem == heph.session.live",
+          "group": "inline@1"
+        },
+        {
+          "command": "heph.v1.sessions.show",
+          "when": "view == heph.v1.sessions",
+          "group": "inline@2"
         }
       ]
     },
@@ -235,7 +379,30 @@
           "fontCharacter": "\\E802"
         }
       }
-    }
+    },
+    "debuggers": [
+      {
+        "type": "heph",
+        "label": "heph",
+        "hiddenWhen": "true"
+      }
+    ],
+    "views": {
+      "explorer": [
+        {
+          "id": "heph.v1.sessions",
+          "name": "heph sessions",
+          "when": "heph.mode == 'v1'",
+          "visibility": "collapsed"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "heph.v1.sessions",
+        "contents": "No heph session in this workspace. Runs show here while they go and after they end, whoever started them: a button, a terminal or an agent."
+      }
+    ]
   },
   "icon": "icons/icon-dark.png",
   "scripts": {

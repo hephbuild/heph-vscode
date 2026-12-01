@@ -20,6 +20,13 @@ export class HephLanguageClient {
   // Serializes start/stop/restart so a second restart can't race a start that
   // is still tearing down a failed client.
   private pending: Promise<void> = Promise.resolve();
+  private readonly started = new vscode.EventEmitter<LanguageClient>();
+  // Fires once a client is running: after the first start and every restart.
+  // Whatever the server holds per connection (open documents, focus, request
+  // handlers) is set up again from here.
+  readonly onDidStart = this.started.event;
+  private readonly stopped = new vscode.EventEmitter<void>();
+  readonly onDidStop = this.stopped.event;
 
   constructor(
     private readonly output: vscode.OutputChannel,
@@ -74,6 +81,11 @@ export class HephLanguageClient {
             async (t) => (await next(document, t)) ?? undefined
           );
         },
+        // The action buttons are drawn from `heph/fileActions` rows for
+        // every file (see actionui.ts), the same rows the server's lenses
+        // carry; the server's own lenses would only cover BUILD files (the
+        // client's selector) and duplicate them there.
+        provideCodeLenses: () => [],
       },
       synchronize: {
         fileEvents: vscode.workspace.createFileSystemWatcher("**/BUILD*"),
@@ -98,6 +110,12 @@ export class HephLanguageClient {
       );
     }
     return this.client;
+  }
+
+  // The client while it runs; `undefined` while starting, stopped or after a
+  // failed start or a crash.
+  runningClient(): LanguageClient | undefined {
+    return this.client?.isRunning() ? this.client : undefined;
   }
 
   start(): Promise<void> {
@@ -138,6 +156,7 @@ export class HephLanguageClient {
       await client.dispose().catch(() => undefined);
       throw new LspStartError(err);
     }
+    this.started.fire(client);
   }
 
   private async doStop(): Promise<void> {
@@ -146,6 +165,7 @@ export class HephLanguageClient {
     if (!client) {
       return;
     }
+    this.stopped.fire();
     // stop() is only valid while starting/running; otherwise dispose to be safe.
     if (client.needsStop()) {
       await client.stop().catch(() => undefined);
