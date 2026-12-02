@@ -111,6 +111,33 @@ function makeWorkspace(): { dir: string; expectedKeys: string[]; fakeBin?: strin
 			].join('\n')
 		);
 	}
+	// A real heph with target annotations (heph PR #726 and its stack) also
+	// gets `act/`, a test entrypoint whose `heph.source` gives `act/x.sh` a
+	// file button and one per `t_<name>()` function. A package of its own,
+	// so an older heph that refuses `annotations` still evaluates `app/`.
+	if (!fakeBin) {
+		fs.mkdirSync(path.join(dir, 'act'));
+		fs.writeFileSync(
+			path.join(dir, 'act', 'BUILD'),
+			[
+				'target(',
+				'    name = "t",',
+				'    driver = "exec",',
+				'    entrypoint = True,',
+				'    args = True,',
+				'    run = ["sh", "-c", "echo args: \\"$@\\"", "sh"],',
+				'    annotations = {"heph.source": {',
+				'        "action": "test",',
+				'        "files": ["*.sh"],',
+				'        "label": "test file",',
+				'        "symbols": {"pattern": "^t_([a-z]+)\\\\(\\\\)", "args": ["{symbol}"], "label": "run test"},',
+				'    }},',
+				')',
+				'',
+			].join('\n')
+		);
+		fs.writeFileSync(path.join(dir, 'act', 'x.sh'), ['# tests', 't_alpha() {', '}', 't_beta() {', '}', ''].join('\n'));
+	}
 	fs.writeFileSync(path.join(dir, 'ci.hephconfig'), '');
 	fs.mkdirSync(path.join(dir, '.vscode'));
 	fs.writeFileSync(

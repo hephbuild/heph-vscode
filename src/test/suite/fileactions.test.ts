@@ -112,3 +112,58 @@ suite('v1 file actions (fake heph)', function () {
 		assert.strictEqual(await vscode.commands.executeCommand('heph.runAction', { addr: '//x' }), undefined);
 	});
 });
+
+// Against a real heph with target annotations ($HEPH_TEST_BIN): runTest.ts
+// gives it `act/BUILD`, an entrypoint whose `heph.source` matches `act/x.sh`,
+// with a button per `t_<name>()`. The rows come from the language server's
+// `heph/fileActions`, scanned from the buffer the extension forwards.
+suite('v1 file actions (real heph)', function () {
+	this.timeout(120_000);
+
+	suiteSetup(function () {
+		if (!workspaceDir || fakeBin) {
+			this.skip();
+		}
+	});
+
+	const lines = async (uri: vscode.Uri) =>
+		(await actionLenses(uri)).map((l) => [l.range.start.line, l.command!.title] as [number, string]);
+
+	test('lenses from the server, following unsaved edits', async function () {
+		const uri = vscode.Uri.file(path.join(workspaceDir!, 'act', 'x.sh'));
+		const doc = await vscode.workspace.openTextDocument(uri);
+		await vscode.window.showTextDocument(doc);
+		const want = [
+			[0, '$(beaker) test file'],
+			[1, '$(beaker) run test'],
+			[3, '$(beaker) run test'],
+		];
+		const got = await waitFor(() => lines(uri), (l) => l.length >= 3, 90_000);
+		if (got.length === 0) {
+			// A heph from before target annotations: nothing to test here.
+			this.skip();
+		}
+		assert.deepStrictEqual(got, want);
+
+		// Unsaved: only the buffer the extension forwards has the new line.
+		const edit = new vscode.WorkspaceEdit();
+		edit.insert(uri, new vscode.Position(0, 0), '\n');
+		assert.ok(await vscode.workspace.applyEdit(edit));
+		const moved = await waitFor(() => lines(uri), (l) => l[1]?.[0] === 2, 30_000);
+		assert.deepStrictEqual(moved.map((l) => l[0]), [0, 2, 4]);
+		await vscode.commands.executeCommand('workbench.action.files.revert');
+	});
+
+	test('a click runs the row through the real heph', async function () {
+		const uri = vscode.Uri.file(path.join(workspaceDir!, 'act', 'x.sh'));
+		const lenses = await waitFor(() => actionLenses(uri), (l) => l.length >= 3, 60_000);
+		if (lenses.length < 3) {
+			this.skip();
+		}
+		const alpha = lenses.find((l) => l.range.start.line === 1)!;
+		assert.strictEqual(
+			await vscode.commands.executeCommand(alpha.command!.command, ...(alpha.command!.arguments ?? [])),
+			0
+		);
+	});
+});

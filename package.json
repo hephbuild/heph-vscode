@@ -83,7 +83,7 @@
       },
       {
         "command": "heph.v1.sessions.attach",
-        "title": "Attach",
+        "title": "Attach (live) / replay (ended)",
         "icon": "$(terminal)"
       },
       {
@@ -175,6 +175,26 @@
             "description": "test, run or debug"
           },
           "runId": {
+            "type": "string",
+            "description": "Identifies one click"
+          }
+        }
+      },
+      {
+        "type": "heph-session",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Session id"
+          },
+          "verb": {
+            "type": "string",
+            "description": "attach or show"
+          },
+          "nonce": {
             "type": "string",
             "description": "Identifies one click"
           }
@@ -361,7 +381,7 @@
       "view/item/context": [
         {
           "command": "heph.v1.sessions.attach",
-          "when": "view == heph.v1.sessions && viewItem == heph.session.live",
+          "when": "view == heph.v1.sessions",
           "group": "inline@1"
         },
         {

@@ -16,12 +16,16 @@ import { HephLanguageClient } from "./lsp";
 //
 // Never reads `~/.heph/sessions/` (heph-internal layout), and never cancels or
 // signals a session: attach and show open a terminal running
-// `heph session attach|show <id>`, whose own `q` detaches.
+// `heph session attach|show <id>`, whose own `q` detaches. A click opens a
+// live session with `attach` and an ended one with `show`; `attach` on an
+// ended one replays its recording (log lines, failure report) and stops on
+// the final frame.
 
 export const VIEW_ID = "heph.v1.sessions";
 export const ATTACH = "heph.v1.sessions.attach";
 export const SHOW = "heph.v1.sessions.show";
 export const REFRESH = "heph.v1.sessions.refresh";
+export const SESSION_TASK_TYPE = "heph-session";
 
 const SESSIONS = "heph/sessions";
 const WINDOW_FOCUS = "heph/windowFocus";
@@ -235,17 +239,41 @@ export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode
     return s ? [] : this.rows;
   }
 
-  private openTerminal(verb: "attach" | "show", s?: SessionRow): void {
+  // As a task, not a bare terminal: a terminal whose process exits closes
+  // (or is wiped) at once, and both commands exit by themselves: `show`
+  // after printing, `attach` when the session ends, at once for one that
+  // already has. A task terminal keeps what was printed, the final frame
+  // included, until a key closes it.
+  private async openTerminal(verb: "attach" | "show", s?: SessionRow): Promise<void> {
     if (!s?.id) {
       return;
     }
-    const term = vscode.window.createTerminal({
-      name: `heph session ${verb} ${s.id}`,
-      shellPath: bin(),
-      shellArgs: ["session", verb, s.id],
-      cwd: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
-    });
-    term.show();
+    const folder = vscode.workspace.workspaceFolders?.[0];
+    const task = new vscode.Task(
+      // A fresh identity per click: a second click opens another terminal
+      // rather than VS Code's "task is already active" prompt.
+      { type: SESSION_TASK_TYPE, id: s.id, verb, nonce: String(Date.now()) },
+      folder ?? vscode.TaskScope.Workspace,
+      `session ${verb} ${s.id}`,
+      "heph",
+      new vscode.ProcessExecution(bin(), ["session", verb, s.id], { cwd: folder?.uri.fsPath })
+    );
+    task.presentationOptions = {
+      reveal: vscode.TaskRevealKind.Always,
+      panel: vscode.TaskPanelKind.New,
+      // Keystrokes (`q`, tab) go to the TUI.
+      focus: true,
+      echo: false,
+      clear: false,
+      showReuseMessage: true,
+    };
+    try {
+      await vscode.tasks.executeTask(task);
+    } catch (err) {
+      void vscode.window.showErrorMessage(
+        `heph: could not open session ${s.id}: ${err instanceof Error ? err.message : err}`
+      );
+    }
   }
 
   dispose(): void {
