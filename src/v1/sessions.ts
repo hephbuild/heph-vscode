@@ -15,14 +15,13 @@ import { HephLanguageClient } from "./lsp";
 // shows in the status bar on its own.
 //
 // Never reads `~/.heph/sessions/` (heph-internal layout), and never cancels or
-// signals a session: attach and show open a shell terminal running
-// `heph session attach|show <id>`, whose own `q` detaches. A click attaches:
-// the dashboard follows a live session, and on an ended one it replays the
-// recording and holds the final state, explorable, until `q`.
+// signals a session: a click (or the inline action) opens a shell terminal
+// running `heph session attach <id>`, whose own `q` detaches. The dashboard
+// follows a live session, and on an ended one it replays the recording and
+// holds the final state, explorable, until `q`.
 
 export const VIEW_ID = "heph.v1.sessions";
 export const ATTACH = "heph.v1.sessions.attach";
-export const SHOW = "heph.v1.sessions.show";
 export const REFRESH = "heph.v1.sessions.refresh";
 
 const SESSIONS = "heph/sessions";
@@ -145,8 +144,7 @@ export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode
         this.serverLacksMethod = false;
         this.schedule(0);
       }),
-      vscode.commands.registerCommand(ATTACH, (s?: SessionRow) => this.openTerminal("attach", s)),
-      vscode.commands.registerCommand(SHOW, (s?: SessionRow) => this.openTerminal("show", s)),
+      vscode.commands.registerCommand(ATTACH, (s?: SessionRow) => this.attach(s)),
       vscode.commands.registerCommand(REFRESH, () => this.schedule(0)),
     ];
     this.schedule(0);
@@ -241,20 +239,19 @@ export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode
   // a PTY, so `attach` draws the interactive TUI (without a terminal it
   // follows in line form and exits at the end) and keystrokes (`q`, tab, the
   // dashboard's navigation) reach it. An interactive `attach` holds the final
-  // state after the session ends until `q`, and the shell stays when either
-  // command exits, so what was printed stays on screen.
-  private openTerminal(verb: "attach" | "show", s?: SessionRow): void {
+  // state after the session ends until `q`, and the shell stays when it exits.
+  private attach(s?: SessionRow): void {
     if (!s?.id) {
       return;
     }
     const folder = vscode.workspace.workspaceFolders?.[0];
     const terminal = vscode.window.createTerminal({
-      name: `heph session ${verb} ${s.id}`,
+      name: `heph session ${s.id}`,
       cwd: folder?.uri,
-      iconPath: new vscode.ThemeIcon(verb === "attach" ? "terminal" : "eye"),
+      iconPath: new vscode.ThemeIcon("terminal"),
     });
     terminal.show(false);
-    terminal.sendText(shellCommand([bin(), "session", verb, s.id]));
+    terminal.sendText(shellCommand([bin(), "session", "attach", s.id]));
   }
 
   dispose(): void {

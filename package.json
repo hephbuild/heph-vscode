@@ -83,11 +83,6 @@
         "icon": "$(terminal)"
       },
       {
-        "command": "heph.v1.sessions.show",
-        "title": "Show",
-        "icon": "$(eye)"
-      },
-      {
         "command": "heph.v1.sessions.refresh",
         "title": "Refresh",
         "icon": "$(refresh)"
@@ -288,10 +283,6 @@
           "when": "false"
         },
         {
-          "command": "heph.v1.sessions.show",
-          "when": "false"
-        },
-        {
           "command": "heph.v1.sessions.refresh",
           "when": "heph.mode == 'v1'"
         }
@@ -351,11 +342,6 @@
           "command": "heph.v1.sessions.attach",
           "when": "view == heph.v1.sessions",
           "group": "inline@1"
-        },
-        {
-          "command": "heph.v1.sessions.show",
-          "when": "view == heph.v1.sessions",
-          "group": "inline@2"
         }
       ]
     },
