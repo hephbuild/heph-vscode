@@ -79,7 +79,7 @@
       },
       {
         "command": "heph.v1.sessions.attach",
-        "title": "Attach (live) / replay (ended)",
+        "title": "Attach",
         "icon": "$(terminal)"
       },
       {
@@ -167,26 +167,6 @@
             "description": "Target address"
           },
           "runId": {
-            "type": "string",
-            "description": "Identifies one click"
-          }
-        }
-      },
-      {
-        "type": "heph-session",
-        "required": [
-          "id"
-        ],
-        "properties": {
-          "id": {
-            "type": "string",
-            "description": "Session id"
-          },
-          "verb": {
-            "type": "string",
-            "description": "attach or show"
-          },
-          "nonce": {
             "type": "string",
             "description": "Identifies one click"
           }

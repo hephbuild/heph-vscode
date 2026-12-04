@@ -1,6 +1,6 @@
 import * as assert from 'assert';
 
-import { isLive, parseSessions, sessionDescription, sessionLabel } from '../../v1/sessions';
+import { isLive, parseSessions, sessionDescription, sessionLabel, shellCommand } from '../../v1/sessions';
 
 suite('v1 sessions', () => {
 	const rows = [
@@ -23,5 +23,12 @@ suite('v1 sessions', () => {
 		assert.strictEqual(sessionLabel(live), 'heph run //x:y');
 		assert.strictEqual(sessionDescription(live), 'running · 34/120~ · 1 failed');
 		assert.strictEqual(sessionDescription(ended), 'failed · exit 1');
+	});
+
+	test('quotes the attach command line for the shell', () => {
+		assert.strictEqual(shellCommand(['/usr/bin/heph', 'session', 'attach', 'd1v9q02kf5']),
+			'/usr/bin/heph session attach d1v9q02kf5');
+		assert.strictEqual(shellCommand(["/Apps/My heph/it's", 'session', 'show', 'x']),
+			"'/Apps/My heph/it'\\''s' session show x");
 	});
 });

@@ -15,17 +15,15 @@ import { HephLanguageClient } from "./lsp";
 // shows in the status bar on its own.
 //
 // Never reads `~/.heph/sessions/` (heph-internal layout), and never cancels or
-// signals a session: attach and show open a terminal running
-// `heph session attach|show <id>`, whose own `q` detaches. A click opens a
-// live session with `attach` and an ended one with `show`; `attach` on an
-// ended one replays its recording (log lines, failure report) and stops on
-// the final frame.
+// signals a session: attach and show open a shell terminal running
+// `heph session attach|show <id>`, whose own `q` detaches. A click attaches:
+// the dashboard follows a live session, and on an ended one it replays the
+// recording and holds the final state, explorable, until `q`.
 
 export const VIEW_ID = "heph.v1.sessions";
 export const ATTACH = "heph.v1.sessions.attach";
 export const SHOW = "heph.v1.sessions.show";
 export const REFRESH = "heph.v1.sessions.refresh";
-export const SESSION_TASK_TYPE = "heph-session";
 
 const SESSIONS = "heph/sessions";
 const WINDOW_FOCUS = "heph/windowFocus";
@@ -231,7 +229,7 @@ export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode
       tip.appendText(`In ${s.cwd}\n`);
     }
     item.tooltip = tip;
-    item.command = { command: isLive(s) ? ATTACH : SHOW, title: "Open", arguments: [s] };
+    item.command = { command: ATTACH, title: "Attach", arguments: [s] };
     return item;
   }
 
@@ -239,41 +237,24 @@ export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode
     return s ? [] : this.rows;
   }
 
-  // As a task, not a bare terminal: a terminal whose process exits closes
-  // (or is wiped) at once, and both commands exit by themselves: `show`
-  // after printing, `attach` when the session ends, at once for one that
-  // already has. A task terminal keeps what was printed, the final frame
-  // included, until a key closes it.
-  private async openTerminal(verb: "attach" | "show", s?: SessionRow): Promise<void> {
+  // In the user's shell, in a terminal of its own: the integrated terminal is
+  // a PTY, so `attach` draws the interactive TUI (without a terminal it
+  // follows in line form and exits at the end) and keystrokes (`q`, tab, the
+  // dashboard's navigation) reach it. An interactive `attach` holds the final
+  // state after the session ends until `q`, and the shell stays when either
+  // command exits, so what was printed stays on screen.
+  private openTerminal(verb: "attach" | "show", s?: SessionRow): void {
     if (!s?.id) {
       return;
     }
     const folder = vscode.workspace.workspaceFolders?.[0];
-    const task = new vscode.Task(
-      // A fresh identity per click: a second click opens another terminal
-      // rather than VS Code's "task is already active" prompt.
-      { type: SESSION_TASK_TYPE, id: s.id, verb, nonce: String(Date.now()) },
-      folder ?? vscode.TaskScope.Workspace,
-      `session ${verb} ${s.id}`,
-      "heph",
-      new vscode.ProcessExecution(bin(), ["session", verb, s.id], { cwd: folder?.uri.fsPath })
-    );
-    task.presentationOptions = {
-      reveal: vscode.TaskRevealKind.Always,
-      panel: vscode.TaskPanelKind.New,
-      // Keystrokes (`q`, tab) go to the TUI.
-      focus: true,
-      echo: false,
-      clear: false,
-      showReuseMessage: true,
-    };
-    try {
-      await vscode.tasks.executeTask(task);
-    } catch (err) {
-      void vscode.window.showErrorMessage(
-        `heph: could not open session ${s.id}: ${err instanceof Error ? err.message : err}`
-      );
-    }
+    const terminal = vscode.window.createTerminal({
+      name: `heph session ${verb} ${s.id}`,
+      cwd: folder?.uri,
+      iconPath: new vscode.ThemeIcon(verb === "attach" ? "terminal" : "eye"),
+    });
+    terminal.show(false);
+    terminal.sendText(shellCommand([bin(), "session", verb, s.id]));
   }
 
   dispose(): void {
@@ -320,4 +301,10 @@ function sessionList(): Promise<SessionRow[]> {
       resolve(rows);
     });
   });
+}
+
+// A command line for a POSIX shell (or PowerShell, for words that need no
+// quoting): words with anything but safe characters are single-quoted.
+export function shellCommand(argv: string[]): string {
+  return argv.map((w) => (/^[\w@%+=:,./-]+$/.test(w) ? w : `'${w.replace(/'/g, `'\\''`)}'`)).join(" ");
 }
