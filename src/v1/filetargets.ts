@@ -2,31 +2,32 @@ import * as vscode from "vscode";
 import { spawn } from "child_process";
 import path = require("path");
 import { ErrorCodes, LanguageClient, ResponseError } from "vscode-languageclient/node";
-import { FileActions, parseFileActions } from "./actions";
+import { FileTargets, parseFileTargets } from "./rows";
 import { HephActivity } from "./activity";
 import { bin } from "./bin";
-import { DocumentForwarder, inWorkspace } from "./docsync";
 import { HephLanguageClient } from "./lsp";
 
-// The action rows of each open file, for the lenses, the editor title's
-// run/debug buttons, the Test Explorer and the cursor commands: one request
-// per document version, shared by all of them.
+// The rows of each open file, for the editor title's run/debug buttons, the
+// Test Explorer and the cursor command (the lenses come from the language
+// server itself): one request per document version, shared by all of them.
 //
-// The rows come from the language server's `heph/fileActions {uri}`. A heph
-// whose server does not serve it yet, or a server that is not running, is
-// answered by `heph inspect file <path> --json`, which returns the same
-// `{rows, skipped}` from the file on disk.
+// The rows come from the language server's `heph/fileTargets {uri}`, which
+// scans the buffer (the client syncs every file to the server). A heph whose
+// server does not serve it, or a server that is not running, is answered by
+// `heph inspect file <path> --json`, which returns the same JSON from the file
+// on disk.
 
-const FILE_ACTIONS = "heph/fileActions";
+const FILE_TARGETS = "heph/fileTargets";
 
-// Files whose change drops every file's rows: the server's own rule (D14),
-// applied here for the CLI fallback, which has no server to tell it.
+// Files whose save drops every file's rows: what makes the server refresh
+// its lenses, applied here for the CLI fallback, which has no server to tell
+// it.
 const GLOBAL_FILES = /(^|[\\/])(BUILD(\.[^\\/]*)?|[^\\/]*\.star|\.hephconfig[^\\/]*|[^\\/]*\.hephconfig2?|go\.mod|go\.sum|go\.work)$/;
 
 interface Entry {
   version: number;
-  promise: Promise<FileActions | undefined>;
-  result?: FileActions;
+  promise: Promise<FileTargets | undefined>;
+  result?: FileTargets;
   // The request failed; an explicit one asks again.
   failed?: boolean;
   // Answered by `heph inspect file`, from the file on disk: still the answer
@@ -38,20 +39,24 @@ interface Entry {
 export interface Resolved {
   uri: vscode.Uri;
   // `undefined` when the request failed.
-  actions: FileActions | undefined;
+  targets: FileTargets | undefined;
 }
 
-export class FileActionsStore implements vscode.Disposable {
+export function inWorkspace(uri: vscode.Uri): boolean {
+  return uri.scheme === "file" && vscode.workspace.getWorkspaceFolder(uri) !== undefined;
+}
+
+export class FileTargetsStore implements vscode.Disposable {
   private readonly entries = new Map<string, Entry>();
   // The last answer per file, kept across versions and invalidations, so
   // the title buttons and the Test Explorer don't flicker while re-asking.
-  private readonly last = new Map<string, FileActions>();
+  private readonly last = new Map<string, FileTargets>();
   private readonly resolved = new vscode.EventEmitter<Resolved>();
   readonly onDidResolve = this.resolved.event;
   private readonly invalidated = new vscode.EventEmitter<void>();
   // Cached rows were dropped: ask again.
   readonly onDidInvalidate = this.invalidated.event;
-  // This server answered `heph/fileActions` with MethodNotFound: use the CLI
+  // This server answered `heph/fileTargets` with MethodNotFound: use the CLI
   // until it restarts.
   private serverLacksMethod = false;
   // Errors already logged, so a broken heph does not log one per keystroke.
@@ -61,23 +66,18 @@ export class FileActionsStore implements vscode.Disposable {
   constructor(
     private readonly lsp: HephLanguageClient,
     private readonly activity: HephActivity,
-    private readonly forwarder: DocumentForwarder,
     private readonly output: vscode.OutputChannel
   ) {
     this.disposables = [
       this.resolved,
       this.invalidated,
-      lsp.onDidStart((client) => {
+      lsp.onDidStart(() => {
         this.serverLacksMethod = false;
-        // The server says when its cached rows went stale; the client's own
-        // handler for it only refreshes the server's lenses, which are not
-        // shown (lsp.ts).
-        client.onRequest("workspace/codeLens/refresh", () => {
-          this.invalidate();
-          return null;
-        });
         this.invalidate();
       }),
+      // The server's `workspace/codeLens/refresh`: its cached listings went
+      // stale (a BUILD, `.star` or config change, a file created or deleted).
+      lsp.onDidRefreshLenses(() => this.invalidate()),
       vscode.workspace.onDidSaveTextDocument((doc) => {
         // The server sees saves itself and sends a refresh.
         if (this.lsp.runningClient() && !this.serverLacksMethod) {
@@ -99,7 +99,7 @@ export class FileActionsStore implements vscode.Disposable {
   }
 
   // The last rows known for the file, of any version.
-  peek(uri: vscode.Uri): FileActions | undefined {
+  peek(uri: vscode.Uri): FileTargets | undefined {
     return this.last.get(uri.toString());
   }
 
@@ -109,7 +109,7 @@ export class FileActionsStore implements vscode.Disposable {
   async get(
     doc: vscode.TextDocument,
     opts: { auto: boolean; token?: vscode.CancellationToken }
-  ): Promise<FileActions | undefined> {
+  ): Promise<FileTargets | undefined> {
     if (!this.eligible(doc.uri)) {
       return undefined;
     }
@@ -149,16 +149,16 @@ export class FileActionsStore implements vscode.Disposable {
       promise: Promise.resolve(undefined),
     };
     entry.promise = this.activity
-      .track(`actions of ${rel}`, { auto, token: cts.token }, (t) => this.fetch(doc, t, entry))
+      .track(`targets attached to ${rel}`, { auto, token: cts.token }, (t) => this.fetch(doc, t, entry))
       .then(
-        (actions) => {
+        (targets) => {
           if (cts.token.isCancellationRequested) {
             return undefined;
           }
-          entry.result = actions;
-          this.last.set(doc.uri.toString(), actions);
-          this.resolved.fire({ uri: doc.uri, actions });
-          return actions;
+          entry.result = targets;
+          this.last.set(doc.uri.toString(), targets);
+          this.resolved.fire({ uri: doc.uri, targets });
+          return targets;
         },
         (err) => {
           if (cts.token.isCancellationRequested) {
@@ -166,13 +166,13 @@ export class FileActionsStore implements vscode.Disposable {
           }
           // Cached as a failure for this version: no retry per keystroke.
           // An explicit command re-asks after an edit or a refresh.
-          this.logOnce(`heph: listing the actions of ${rel} failed: ${err instanceof Error ? err.message : err}`);
+          this.logOnce(`heph: listing the targets attached to ${rel} failed: ${err instanceof Error ? err.message : err}`);
           if (!auto) {
             this.entries.delete(doc.uri.toString());
             throw err;
           }
           entry.failed = true;
-          this.resolved.fire({ uri: doc.uri, actions: undefined });
+          this.resolved.fire({ uri: doc.uri, targets: undefined });
           return undefined;
         }
       );
@@ -187,7 +187,7 @@ export class FileActionsStore implements vscode.Disposable {
     this.output.appendLine(message);
   }
 
-  private async fetch(doc: vscode.TextDocument, token: vscode.CancellationToken, entry: Entry): Promise<FileActions> {
+  private async fetch(doc: vscode.TextDocument, token: vscode.CancellationToken, entry: Entry): Promise<FileTargets> {
     // A starting server is waited for (the request queues behind the
     // start) rather than answered by the CLI and asked again once it runs.
     let client: LanguageClient | undefined;
@@ -197,23 +197,26 @@ export class FileActionsStore implements vscode.Disposable {
       client = undefined;
     }
     if (client) {
-      await this.forwarder.flush(doc.uri);
       try {
+        // The client sends the buffer's pending change before any request,
+        // so the server answers for the text on screen.
         const result = await client.sendRequest<unknown>(
-          FILE_ACTIONS,
+          FILE_TARGETS,
           { uri: client.code2ProtocolConverter.asUri(doc.uri) },
           token
         );
-        const parsed = parseFileActions(result);
+        const parsed = parseFileTargets(result);
         if (!parsed) {
-          throw new Error(`${FILE_ACTIONS}: unexpected response: ${JSON.stringify(result)}`);
+          throw new Error(`${FILE_TARGETS}: unexpected response: ${JSON.stringify(result)}`);
         }
         return parsed;
       } catch (err) {
         if (err instanceof ResponseError && err.code === ErrorCodes.MethodNotFound) {
           this.serverLacksMethod = true;
-          this.logOnce(`heph: the language server does not serve ${FILE_ACTIONS}; using \`heph inspect file\``);
+          this.logOnce(`heph: the language server does not serve ${FILE_TARGETS}; using \`heph inspect file\``);
         } else if (token.isCancellationRequested || this.lsp.runningClient()) {
+          // InvalidParams (a URI the server refuses) and RequestFailed (an
+          // engine failure) included: the CLI would say the same.
           throw err;
         }
         // Otherwise the server failed to start or died: the CLI answers.
@@ -249,13 +252,14 @@ export class FileActionsStore implements vscode.Disposable {
   }
 }
 
-// `heph inspect file <path> --json`, run from the file's workspace folder.
-// Exit 1 is a path outside the workspace root: no rows.
-export function inspectFile(uri: vscode.Uri, token: vscode.CancellationToken): Promise<FileActions> {
+// `heph inspect file <path> --json`, run from the file's workspace folder with
+// the path relative to it. Exit 1 with no JSON is a path heph refuses
+// (outside the root, a directory, missing): no rows.
+export function inspectFile(uri: vscode.Uri, token: vscode.CancellationToken): Promise<FileTargets> {
   const folder = vscode.workspace.getWorkspaceFolder(uri);
   const cwd = folder?.uri.fsPath ?? path.dirname(uri.fsPath);
-  return new Promise<FileActions>((resolve, reject) => {
-    const proc = spawn(bin(), ["inspect", "file", uri.fsPath, "--json"], {
+  return new Promise<FileTargets>((resolve, reject) => {
+    const proc = spawn(bin(), ["inspect", "file", path.relative(cwd, uri.fsPath), "--json"], {
       cwd,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -282,9 +286,9 @@ export function inspectFile(uri: vscode.Uri, token: vscode.CancellationToken): P
         reject(new Error(`\`heph inspect file\` exited ${code}: ${stderr.trim() || "no output"}`));
         return;
       }
-      let parsed: FileActions | undefined;
+      let parsed: FileTargets | undefined;
       try {
-        parsed = parseFileActions(JSON.parse(stdout));
+        parsed = parseFileTargets(JSON.parse(stdout));
       } catch {
         parsed = undefined;
       }

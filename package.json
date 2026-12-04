@@ -55,8 +55,8 @@
         "title": "heph: pause/resume automatic target listing"
       },
       {
-        "command": "heph.runAction",
-        "title": "heph: run action"
+        "command": "heph.run",
+        "title": "heph: run"
       },
       {
         "command": "heph.v1.actions.run",
@@ -70,16 +70,12 @@
       },
       {
         "command": "heph.v1.actions.atCursor",
-        "title": "heph: run action at cursor…"
+        "title": "heph: run at cursor…"
       },
       {
         "command": "heph.v1.actions.rerun",
-        "title": "heph: rerun last action",
+        "title": "heph: rerun last",
         "icon": "$(debug-rerun)"
-      },
-      {
-        "command": "heph.v1.actions.pick",
-        "title": "heph: pick an action"
       },
       {
         "command": "heph.v1.sessions.attach",
@@ -161,7 +157,7 @@
         }
       },
       {
-        "type": "heph-action",
+        "type": "heph-run",
         "required": [
           "addr"
         ],
@@ -169,10 +165,6 @@
           "addr": {
             "type": "string",
             "description": "Target address"
-          },
-          "action": {
-            "type": "string",
-            "description": "test, run or debug"
           },
           "runId": {
             "type": "string",
@@ -261,7 +253,7 @@
         "heph.v1.actions.codelens": {
           "type": "boolean",
           "default": true,
-          "description": "v1: show code lenses for the run, test and debug actions heph declares for a file (`heph.source` annotations). The editor title's Run menu and the Test Explorer offer the same actions without them"
+          "description": "v1: show the language server's run and debug lenses on the targets attached to a file (`attach` on a target). The editor title's Run menu and the Test Explorer offer the same rows without them"
         }
       }
     },
@@ -292,11 +284,7 @@
           "when": "heph.mode == 'v1'"
         },
         {
-          "command": "heph.runAction",
-          "when": "false"
-        },
-        {
-          "command": "heph.v1.actions.pick",
+          "command": "heph.run",
           "when": "false"
         },
         {

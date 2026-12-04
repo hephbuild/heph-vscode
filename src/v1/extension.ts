@@ -11,10 +11,9 @@ import {
   copyAddress,
 } from "./copyaddr";
 import { HephActivity, TOGGLE_COMMAND } from "./activity";
-import { DocumentForwarder } from "./docsync";
-import { FileActionsStore } from "./fileactions";
-import { ActionRunner } from "./runner";
-import { ActionCommands, ActionLensProvider } from "./actionui";
+import { FileTargetsStore } from "./filetargets";
+import { RowRunner } from "./runner";
+import { RunCommands } from "./runui";
 import { HephTests } from "./testing";
 import { SessionsView, trackWindowFocus } from "./sessions";
 
@@ -52,18 +51,20 @@ export function activate(context: vscode.ExtensionContext) {
   };
 
   // Before the start, so they see its `onDidStart`.
-  const forwarder = new DocumentForwarder(lsp);
-  const store = new FileActionsStore(lsp, activity, forwarder, output);
-  const runner = new ActionRunner(context.workspaceState, output);
-  const actionLens = new ActionLensProvider(store, activity);
+  const store = new FileTargetsStore(lsp, activity, output);
+  const runner = new RowRunner(context.workspaceState, output);
   context.subscriptions.push(
-    forwarder,
     store,
     runner,
-    actionLens,
-    vscode.languages.registerCodeLensProvider({ scheme: "file" }, actionLens),
-    new ActionCommands(store, runner, reportFailure),
+    new RunCommands(store, runner, reportFailure),
     new HephTests(store, runner),
+    // The server's lenses are asked for again when what hides them changes.
+    activity.onDidChangePaused(() => lsp.refreshLenses()),
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration("heph.v1.actions.codelens")) {
+        lsp.refreshLenses();
+      }
+    }),
     new SessionsView(lsp, output),
     trackWindowFocus(lsp)
   );

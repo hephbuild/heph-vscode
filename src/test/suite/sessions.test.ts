@@ -1,0 +1,27 @@
+import * as assert from 'assert';
+
+import { isLive, parseSessions, sessionDescription, sessionLabel } from '../../v1/sessions';
+
+suite('v1 sessions', () => {
+	const rows = [
+		{ id: 'a1', argv: ['/usr/bin/heph', 'run', '//x:y'], state: 'running', exit_code: null,
+			progress: { done: 34, total: 120, total_complete: false, running_ops: 2, failed: 1 } },
+		{ id: 'b2', argv: ['heph', 'run', '//x:z'], state: 'failed', exit_code: 1, progress: null },
+		{ id: 3, argv: [], state: 'ok' },
+	];
+
+	test('reads the rows of heph session list --json', () => {
+		const parsed = parseSessions(rows)!;
+		assert.deepStrictEqual(parsed.map((s) => s.id), ['a1', 'b2']);
+		assert.strictEqual(parseSessions({}), undefined);
+		assert.ok(isLive(parsed[0]));
+		assert.ok(!isLive(parsed[1]));
+	});
+
+	test('labels and descriptions', () => {
+		const [live, ended] = parseSessions(rows)!;
+		assert.strictEqual(sessionLabel(live), 'heph run //x:y');
+		assert.strictEqual(sessionDescription(live), 'running · 34/120~ · 1 failed');
+		assert.strictEqual(sessionDescription(ended), 'failed · exit 1');
+	});
+});

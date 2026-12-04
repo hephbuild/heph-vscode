@@ -7,12 +7,117 @@ import {
   LanguageClientOptions,
   ServerOptions,
 } from "vscode-languageclient/node";
+import {
+  CallHierarchyPrepareRequest,
+  CodeActionRequest,
+  CodeLensRefreshRequest,
+  CodeLensRequest,
+  CompletionRequest,
+  DeclarationRequest,
+  DefinitionRequest,
+  DocumentColorRequest,
+  DocumentDiagnosticRequest,
+  DocumentFormattingRequest,
+  DocumentHighlightRequest,
+  DocumentLinkRequest,
+  DocumentOnTypeFormattingRequest,
+  DocumentRangeFormattingRequest,
+  DocumentSelector,
+  DocumentSymbolRequest,
+  FoldingRangeRequest,
+  HoverRequest,
+  ImplementationRequest,
+  InlayHintRequest,
+  InlineValueRequest,
+  LinkedEditingRangeRequest,
+  ReferencesRequest,
+  RenameRequest,
+  SelectionRangeRequest,
+  SemanticTokensRegistrationType,
+  ServerCapabilities,
+  SignatureHelpRequest,
+  TypeDefinitionRequest,
+  TypeHierarchyPrepareRequest,
+} from "vscode-languageclient/node";
+import type { CodeLensProviderShape } from "vscode-languageclient/lib/common/codeLens";
 import { bin } from "./bin";
 import { HephActivity } from "./activity";
+import { lensTitle, parseRow, rowTooltip } from "./rows";
 
 // The heph CLI hosts the language server, speaking LSP over stdio:
 // `heph tool build-lsp`.
 const LSP_ARGS = ["tool", "build-lsp"];
+
+export const RUN_COMMAND = "heph.run";
+const LENS_SETTING = "heph.v1.actions.codelens";
+
+const BUILD_SELECTOR: DocumentSelector = [{ language: "hephbuild" }];
+
+// Every language feature but document sync and code lenses: these stay on
+// BUILD files, whatever the client syncs.
+const BUILD_ONLY: string[] = [
+  CompletionRequest.method,
+  HoverRequest.method,
+  SignatureHelpRequest.method,
+  DefinitionRequest.method,
+  ReferencesRequest.method,
+  DocumentHighlightRequest.method,
+  CodeActionRequest.method,
+  DocumentFormattingRequest.method,
+  DocumentRangeFormattingRequest.method,
+  DocumentOnTypeFormattingRequest.method,
+  RenameRequest.method,
+  DocumentSymbolRequest.method,
+  DocumentLinkRequest.method,
+  DocumentColorRequest.method,
+  DeclarationRequest.method,
+  FoldingRangeRequest.method,
+  ImplementationRequest.method,
+  SelectionRangeRequest.method,
+  TypeDefinitionRequest.method,
+  CallHierarchyPrepareRequest.method,
+  SemanticTokensRegistrationType.method,
+  LinkedEditingRangeRequest.method,
+  TypeHierarchyPrepareRequest.method,
+  InlineValueRequest.method,
+  InlayHintRequest.method,
+  DocumentDiagnosticRequest.method,
+];
+
+interface Initializable {
+  initialize(capabilities: ServerCapabilities, documentSelector: DocumentSelector | undefined): void;
+}
+
+// Registers each named feature for `selector` instead of the client's
+// document selector. A feature's `initialize` takes the selector it registers
+// for; the client passes its own to every feature.
+function scopeFeatures(client: LanguageClient, methods: string[], selector: DocumentSelector): void {
+  const getFeature = client.getFeature.bind(client) as unknown as (method: string) => Initializable | undefined;
+  for (const method of methods) {
+    const feature = getFeature(method);
+    if (!feature) {
+      continue;
+    }
+    const initialize = feature.initialize.bind(feature);
+    feature.initialize = (capabilities) => initialize(capabilities, selector);
+  }
+}
+
+// A `heph.run` lens gets the extension's title and tooltip from its row; any
+// other lens is left alone.
+function decorateLenses(lenses: vscode.CodeLens[]): vscode.CodeLens[] {
+  for (const lens of lenses) {
+    if (lens.command?.command !== RUN_COMMAND) {
+      continue;
+    }
+    const row = parseRow(lens.command.arguments?.[0]);
+    if (row) {
+      lens.command.title = lensTitle(row);
+      lens.command.tooltip = rowTooltip(row);
+    }
+  }
+  return lenses;
+}
 
 
 export class HephLanguageClient {
@@ -27,6 +132,10 @@ export class HephLanguageClient {
   readonly onDidStart = this.started.event;
   private readonly stopped = new vscode.EventEmitter<void>();
   readonly onDidStop = this.stopped.event;
+  private readonly lensesRefreshed = new vscode.EventEmitter<void>();
+  // The server's `workspace/codeLens/refresh`: what it attaches to files may
+  // have changed.
+  readonly onDidRefreshLenses = this.lensesRefreshed.event;
 
   constructor(
     private readonly output: vscode.OutputChannel,
@@ -58,7 +167,14 @@ export class HephLanguageClient {
     };
 
     const clientOptions: LanguageClientOptions = {
-      documentSelector: [{ language: "hephbuild" }],
+      // Every file is synced, so the server scans the buffer, unsaved edits
+      // included, and serves its lenses. Every other feature stays on BUILD
+      // files (`scopeFeatures`): widened, heph would be a formatter, symbol
+      // and completion provider for every language.
+      documentSelector: [{ scheme: "file" }],
+      // The client handles `heph.run`; without this the server serves no
+      // lenses.
+      initializationOptions: { runCommand: true },
       outputChannel: this.output,
       errorHandler: this.errorHandler(),
       // Disable the built-in crash-restart counter; we restart manually only.
@@ -81,23 +197,64 @@ export class HephLanguageClient {
             async (t) => (await next(document, t)) ?? undefined
           );
         },
-        // The action buttons are drawn from `heph/fileActions` rows for
-        // every file (see actionui.ts), the same rows the server's lenses
-        // carry; the server's own lenses would only cover BUILD files (the
-        // client's selector) and duplicate them there.
-        provideCodeLenses: () => [],
+        // The run buttons: one lens per row the server resolves for the
+        // buffer, whose command is `heph.run` (runui.ts). Automatic, so
+        // tracked and paused like symbols; the title gets the extension's
+        // own run or debug affordance.
+        provideCodeLenses: (document, token, next) => {
+          if (this.activity.paused || !vscode.workspace.getConfiguration().get<boolean>(LENS_SETTING, true)) {
+            return [];
+          }
+          return this.activity.track(
+            `targets attached to ${vscode.workspace.asRelativePath(document.uri)}`,
+            { auto: true, token },
+            async (t) => decorateLenses((await next(document, t)) ?? [])
+          );
+        },
+        resolveCodeLens: async (lens, token, next) => {
+          const resolved = (await next(lens, token)) ?? lens;
+          decorateLenses([resolved]);
+          return resolved;
+        },
       },
+      // What can change a listing: the server refreshes its lenses on these.
       synchronize: {
-        fileEvents: vscode.workspace.createFileSystemWatcher("**/BUILD*"),
+        fileEvents: [
+          vscode.workspace.createFileSystemWatcher("**/BUILD*"),
+          vscode.workspace.createFileSystemWatcher("**/*.star"),
+          vscode.workspace.createFileSystemWatcher("**/{.hephconfig*,*.hephconfig,*.hephconfig2}"),
+        ],
       },
     };
 
-    return new LanguageClient(
+    const client = new LanguageClient(
       "hephLsp",
       "heph Language Server",
       serverOptions,
       clientOptions
     );
+    scopeFeatures(client, BUILD_ONLY, BUILD_SELECTOR);
+    return client;
+  }
+
+  // Makes VS Code ask for the server's lenses again (pause toggled, setting
+  // changed, the server's refresh).
+  refreshLenses(): void {
+    const client = this.client;
+    if (!client) {
+      return;
+    }
+    const feature = client.getFeature(CodeLensRequest.method);
+    const shapes = new Set<CodeLensProviderShape>();
+    for (const doc of vscode.workspace.textDocuments) {
+      const shape = feature.getProvider(doc);
+      if (shape) {
+        shapes.add(shape);
+      }
+    }
+    for (const shape of shapes) {
+      shape.onDidChangeCodeLensEmitter.fire();
+    }
   }
 
   // The client to send requests through, running or still starting (a
@@ -156,6 +313,13 @@ export class HephLanguageClient {
       await client.dispose().catch(() => undefined);
       throw new LspStartError(err);
     }
+    // Replaces the codeLens feature's own handler, which only re-asks for
+    // lenses: the store's rows went stale too.
+    client.onRequest(CodeLensRefreshRequest.type, () => {
+      this.lensesRefreshed.fire();
+      this.refreshLenses();
+      return null;
+    });
     this.started.fire(client);
   }
 

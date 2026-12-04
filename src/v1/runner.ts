@@ -1,37 +1,25 @@
 import * as vscode from "vscode";
-import { ChildProcess, spawn } from "child_process";
 import { randomUUID } from "crypto";
 import net = require("net");
-import {
-  Runnable,
-  attachPlan,
-  commandText,
-  fillPort,
-  runKey,
-  stdioSpeaksDap,
-} from "./actions";
-import { bin } from "./bin";
+import { Row, attachPlan, commandLine, debugArgv, parseRow, runKey } from "./rows";
 
-// Runs what a button says, by the rules the language server's rows come with:
+// Runs what a button says (`heph.run`), by the rules its row comes with:
 //
-// - The row's `command` is run as given, in a visible terminal (a VS Code
-//   task) the user can stop: no argv added, no environment set on the heph
-//   process (`--force` and `--env K=V` are already in it when needed). The
-//   one exception: `heph` as the program is the heph this extension runs
-//   (`heph.bin1`), the one that served the row, rather than whichever `heph`
-//   is first on PATH.
-// - `{port}` is filled in the `port_slots` elements only.
-// - Debug over TCP: free port, run, wait (no short timeout: heph may build
-//   first) until 127.0.0.1:port accepts a connection or the run exits, then
-//   attach with the configuration for `debug.protocol`. Ending the debug
-//   session stops the run, and the run exiting ends the session.
-// - Debug over stdio: the command (it carries `--raw`) is the debug adapter;
-//   VS Code speaks DAP over its stdin/stdout, its stderr goes to the debug
-//   console.
+// - The row's `argv` is run as given, from the row's `cwd`, in a visible
+//   terminal (a VS Code task) the user can stop. argv[0] is the heph that
+//   answered; no environment is set and no argv is added, with one
+//   exception:
+// - Debug (a row with `debug`): pick a free port N, run the argv with
+//   `--param <port_param>=N`, wait until 127.0.0.1:N accepts a connection
+//   (no timeout: heph may build first; the wait ends when the run exits),
+//   then attach with the configuration for `debug.protocol`. Ending the
+//   debug session stops the run, and the run exiting ends the session.
+//
+// It never signals anything it did not start.
 
-export const TASK_TYPE = "heph-action";
+export const TASK_TYPE = "heph-run";
 export const DEBUG_TYPE = "heph";
-const LAST_KEY = "heph.v1.lastAction";
+const LAST_KEY = "heph.v1.lastRun";
 export const HAS_LAST_CONTEXT = "heph.v1.actions.hasLast";
 
 interface Running {
@@ -40,28 +28,8 @@ interface Running {
   stop(): void;
 }
 
-interface StdioSpec {
-  argv: string[];
-  cwd: string | undefined;
-  onExit(code: number | undefined): void;
-}
-
-interface LastAction {
-  runnable: Runnable;
-  folder?: string;
-}
-
-export function resolveArgv(command: string[]): string[] {
-  return command[0] === "heph" ? [bin(), ...command.slice(1)] : command.slice();
-}
-
-function folderCwd(folder: vscode.WorkspaceFolder | undefined): string | undefined {
-  return (folder ?? vscode.workspace.workspaceFolders?.[0])?.uri.fsPath;
-}
-
-export class ActionRunner implements vscode.Disposable, vscode.DebugAdapterDescriptorFactory {
+export class RowRunner implements vscode.Disposable, vscode.DebugAdapterDescriptorFactory {
   private readonly running = new Map<string, Running>();
-  private readonly stdio = new Map<string, StdioSpec>();
   private readonly disposables: vscode.Disposable[];
 
   constructor(
@@ -72,8 +40,10 @@ export class ActionRunner implements vscode.Disposable, vscode.DebugAdapterDescr
     void vscode.commands.executeCommand("setContext", HAS_LAST_CONTEXT, !!this.last());
   }
 
-  last(): LastAction | undefined {
-    return this.state.get<LastAction>(LAST_KEY);
+  // The last row run, as it was clicked; a row of another shape (an older
+  // version of the extension stored it) is none.
+  last(): Row | undefined {
+    return parseRow(this.state.get<unknown>(LAST_KEY));
   }
 
   rerunLast(): Promise<number | undefined> {
@@ -82,25 +52,18 @@ export class ActionRunner implements vscode.Disposable, vscode.DebugAdapterDescr
       void vscode.window.showInformationMessage("heph: nothing has run yet.");
       return Promise.resolve(undefined);
     }
-    const folder = last.folder
-      ? vscode.workspace.getWorkspaceFolder(vscode.Uri.parse(last.folder))
-      : undefined;
-    return this.run(last.runnable, folder);
+    return this.run(last);
   }
 
-  // Runs `r` and resolves with its exit code once it ends (`undefined` when
+  // Runs `row` and resolves with its exit code once it ends (`undefined` when
   // stopped, refused or never started). `token` stops it.
-  async run(
-    r: Runnable,
-    folder: vscode.WorkspaceFolder | undefined,
-    token?: vscode.CancellationToken
-  ): Promise<number | undefined> {
-    const key = runKey(r);
+  async run(row: Row, token?: vscode.CancellationToken): Promise<number | undefined> {
+    const key = runKey(row);
     const existing = this.running.get(key);
     if (existing) {
       const restart = "Restart";
       const choice = await vscode.window.showInformationMessage(
-        `heph: ${r.label} (${r.addr}) is already running.`,
+        `heph: ${row.title} (${row.addr}) is already running.`,
         restart
       );
       if (choice !== restart) {
@@ -110,16 +73,10 @@ export class ActionRunner implements vscode.Disposable, vscode.DebugAdapterDescr
       await existing.done;
     }
 
-    await this.state.update(LAST_KEY, { runnable: r, folder: folder?.uri.toString() } satisfies LastAction);
+    await this.state.update(LAST_KEY, row);
     void vscode.commands.executeCommand("setContext", HAS_LAST_CONTEXT, true);
-    this.output.appendLine(`heph: ${r.label}: ${commandText(r)}`);
 
-    let running: Running | undefined;
-    if (r.action === "debug") {
-      running = r.debug?.transport === "stdio" ? await this.debugStdio(r, folder) : await this.debugTcp(r, folder);
-    } else {
-      running = await this.startTask(r, resolveArgv(r.command), folder);
-    }
+    const running = row.debug ? await this.debug(row) : await this.startTask(row, row.argv);
     if (!running) {
       return undefined;
     }
@@ -138,19 +95,17 @@ export class ActionRunner implements vscode.Disposable, vscode.DebugAdapterDescr
     }
   }
 
-  private async startTask(
-    r: Runnable,
-    argv: string[],
-    folder: vscode.WorkspaceFolder | undefined
-  ): Promise<Running> {
+  private async startTask(row: Row, argv: string[]): Promise<Running> {
+    this.output.appendLine(`heph: ${row.title}: (cd ${row.cwd} && ${commandLine(argv)})`);
     const runId = randomUUID();
-    const definition = { type: TASK_TYPE, addr: r.addr, action: r.action, runId };
+    const definition = { type: TASK_TYPE, addr: row.addr, runId };
+    const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(row.cwd));
     const task = new vscode.Task(
       definition,
       folder ?? vscode.TaskScope.Workspace,
-      `${r.label} · ${r.addr}`,
+      `${row.title} · ${row.addr}`,
       "heph",
-      new vscode.ProcessExecution(argv[0], argv.slice(1), { cwd: folderCwd(folder) }),
+      new vscode.ProcessExecution(argv[0], argv.slice(1), { cwd: row.cwd }),
       []
     );
     task.presentationOptions = {
@@ -177,31 +132,28 @@ export class ActionRunner implements vscode.Disposable, vscode.DebugAdapterDescr
       execution = await vscode.tasks.executeTask(task);
     } catch (err) {
       finish(undefined);
-      void vscode.window.showErrorMessage(`heph: could not start ${r.label}: ${err instanceof Error ? err.message : err}`);
+      void vscode.window.showErrorMessage(`heph: could not start ${row.title}: ${err instanceof Error ? err.message : err}`);
       return { done, stop: () => undefined };
     }
     return { done, stop: () => execution.terminate() };
   }
 
-  private async debugTcp(r: Runnable, folder: vscode.WorkspaceFolder | undefined): Promise<Running | undefined> {
-    const debug = r.debug;
-    if (!debug) {
-      void vscode.window.showErrorMessage(`heph: ${r.label} (${r.addr}) is a debug action without debug settings.`);
-      return undefined;
-    }
+  private async debug(row: Row): Promise<Running | undefined> {
+    const protocol = row.debug!.protocol;
     // Checked before anything runs: no point building for a debugger that
     // cannot attach.
-    const probe = attachPlan(debug, 0);
+    const probe = attachPlan(protocol, 0);
     if (!probe) {
       void vscode.window.showErrorMessage(
-        `heph: ${r.label} (${r.addr}) uses debug protocol "${debug.protocol}", which this version of the extension does not know.`
+        `heph: ${row.title} (${row.addr}) uses debug protocol "${protocol}", which this version of the extension cannot attach to. ` +
+          `Run it with \`heph run --param ${row.debug!.port_param}=<port> ${row.addr}\` and attach yourself.`
       );
       return undefined;
     }
     if (probe.extension && !vscode.extensions.getExtension(probe.extension.id)) {
       const install = "Install";
       const choice = await vscode.window.showErrorMessage(
-        `heph: debugging ${debug.protocol} needs the ${probe.extension.name} extension (${probe.extension.id}).`,
+        `heph: debugging ${protocol} needs the ${probe.extension.name} extension (${probe.extension.id}).`,
         install
       );
       if (choice === install) {
@@ -211,7 +163,7 @@ export class ActionRunner implements vscode.Disposable, vscode.DebugAdapterDescr
     }
 
     const port = await freePort();
-    const run = await this.startTask(r, resolveArgv(fillPort(r.command, r.port_slots, port)), folder);
+    const run = await this.startTask(row, debugArgv(row, port));
     let exited = false;
     let session: vscode.DebugSession | undefined;
     void run.done.then(() => {
@@ -225,7 +177,7 @@ export class ActionRunner implements vscode.Disposable, vscode.DebugAdapterDescr
       const listening = await vscode.window.withProgress(
         {
           location: vscode.ProgressLocation.Notification,
-          title: `heph: ${r.label}: waiting for the debug server on 127.0.0.1:${port}`,
+          title: `heph: ${row.title}: waiting for the debug server on 127.0.0.1:${port}`,
           cancellable: true,
         },
         (_progress, token) => waitForPort(port, run.done, token)
@@ -233,7 +185,7 @@ export class ActionRunner implements vscode.Disposable, vscode.DebugAdapterDescr
       if (!listening) {
         if (exited) {
           void vscode.window.showWarningMessage(
-            `heph: ${r.label} exited before its debug server listened on 127.0.0.1:${port}; see its terminal.`
+            `heph: ${row.title} exited before its debug server listened on 127.0.0.1:${port}; see its terminal.`
           );
         } else {
           run.stop();
@@ -241,7 +193,7 @@ export class ActionRunner implements vscode.Disposable, vscode.DebugAdapterDescr
         return;
       }
       const runId = randomUUID();
-      const config = { ...attachPlan(debug, port)!.config, name: `heph: ${r.label}`, hephRunId: runId };
+      const config = { ...attachPlan(protocol, port)!.config, name: `heph: ${row.title}`, hephRunId: runId };
       const subs = [
         vscode.debug.onDidStartDebugSession((s) => {
           if (s.configuration.hephRunId === runId) {
@@ -258,6 +210,7 @@ export class ActionRunner implements vscode.Disposable, vscode.DebugAdapterDescr
         }),
       ];
       void run.done.finally(() => subs.forEach((s) => s.dispose()));
+      const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(row.cwd));
       const ok = await vscode.debug.startDebugging(folder, config);
       if (!ok) {
         run.stop();
@@ -266,72 +219,13 @@ export class ActionRunner implements vscode.Disposable, vscode.DebugAdapterDescr
     return run;
   }
 
-  private async debugStdio(r: Runnable, folder: vscode.WorkspaceFolder | undefined): Promise<Running | undefined> {
-    const protocol = r.debug?.protocol ?? "dap";
-    if (!stdioSpeaksDap(protocol)) {
-      void vscode.window.showErrorMessage(
-        `heph: ${r.label} (${r.addr}) serves ${protocol} over stdio; VS Code can only speak the Debug Adapter Protocol there.`
-      );
-      return undefined;
-    }
-    const runId = randomUUID();
-    let finish: (code: number | undefined) => void = () => undefined;
-    const done = new Promise<number | undefined>((resolve) => (finish = resolve));
-    let exitCode: number | undefined;
-    this.stdio.set(runId, {
-      argv: resolveArgv(r.command),
-      cwd: folderCwd(folder),
-      onExit: (code) => (exitCode = code),
-    });
-    let session: vscode.DebugSession | undefined;
-    const subs = [
-      vscode.debug.onDidStartDebugSession((s) => {
-        if (s.configuration.hephRunId === runId) {
-          session = s;
-        }
-      }),
-      vscode.debug.onDidTerminateDebugSession((s) => {
-        if (s.configuration.hephRunId === runId) {
-          finish(exitCode);
-        }
-      }),
-    ];
-    void done.finally(() => {
-      subs.forEach((s) => s.dispose());
-      this.stdio.delete(runId);
-    });
-    const ok = await vscode.debug.startDebugging(folder, {
-      type: DEBUG_TYPE,
-      request: "launch",
-      name: `heph: ${r.label}`,
-      hephRunId: runId,
-      hephAdapter: { stdio: true },
-    });
-    if (!ok) {
-      finish(undefined);
-    }
-    return {
-      done,
-      stop: () => {
-        if (session) {
-          void vscode.debug.stopDebugging(session);
-        }
-      },
-    };
-  }
-
-  // The `heph` debug type: a DAP server on a port (`debug.protocol: dap`
-  // over TCP), or a row's command speaking DAP over stdio.
+  // The `heph` debug type: a DAP server on a port (`debug.protocol: dap`).
   createDebugAdapterDescriptor(session: vscode.DebugSession): vscode.ProviderResult<vscode.DebugAdapterDescriptor> {
-    const adapter = session.configuration.hephAdapter as { port?: number; stdio?: boolean } | undefined;
+    const adapter = session.configuration.hephAdapter as { port?: number } | undefined;
     if (adapter?.port) {
       return new vscode.DebugAdapterServer(adapter.port, "127.0.0.1");
     }
-    const spec = this.stdio.get(session.configuration.hephRunId as string);
-    if (adapter?.stdio && spec) {
-      return new vscode.DebugAdapterInlineImplementation(new StdioAdapter(spec));
-    }
-    throw new Error("heph debug sessions are started from heph's run and debug buttons, not from launch.json");
+    throw new Error("heph debug sessions are started from heph's debug buttons, not from launch.json");
   }
 
   dispose(): void {
@@ -386,86 +280,4 @@ export async function waitForPort(
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
   return false;
-}
-
-// A DAP adapter that is a child process speaking DAP on stdin/stdout:
-// `heph run --raw` guarantees stdout carries only the tool's bytes. Its
-// stderr becomes output events, which VS Code prints in the debug console.
-class StdioAdapter implements vscode.DebugAdapter {
-  private readonly sent = new vscode.EventEmitter<vscode.DebugProtocolMessage>();
-  readonly onDidSendMessage = this.sent.event;
-  private readonly proc: ChildProcess;
-  private buf = Buffer.alloc(0);
-  private ended = false;
-
-  constructor(spec: StdioSpec) {
-    this.proc = spawn(spec.argv[0], spec.argv.slice(1), { cwd: spec.cwd, stdio: ["pipe", "pipe", "pipe"] });
-    this.proc.stdout!.on("data", (chunk: Buffer) => this.read(chunk));
-    this.proc.stderr!.setEncoding("utf8").on("data", (text: string) => this.event("output", { category: "stderr", output: text }));
-    this.proc.on("error", (err) => {
-      this.event("output", { category: "stderr", output: `heph: could not start ${spec.argv[0]}: ${err.message}\n` });
-      this.end(spec, undefined);
-    });
-    this.proc.on("exit", (code) => this.end(spec, code ?? undefined));
-  }
-
-  private end(spec: StdioSpec, code: number | undefined): void {
-    if (this.ended) {
-      return;
-    }
-    this.ended = true;
-    spec.onExit(code);
-    if (code) {
-      this.event("output", { category: "console", output: `heph: the debug adapter exited with code ${code}\n` });
-    }
-    this.event("terminated", {});
-  }
-
-  private event(event: string, body: unknown): void {
-    this.sent.fire({ seq: 0, type: "event", event, body } as vscode.DebugProtocolMessage);
-  }
-
-  private read(chunk: Buffer): void {
-    this.buf = Buffer.concat([this.buf, chunk]);
-    for (;;) {
-      const sep = this.buf.indexOf("\r\n\r\n");
-      if (sep < 0) {
-        return;
-      }
-      const header = this.buf.subarray(0, sep).toString("ascii");
-      const m = /Content-Length:\s*(\d+)/i.exec(header);
-      const start = sep + 4;
-      if (!m) {
-        this.buf = this.buf.subarray(start);
-        continue;
-      }
-      const len = Number(m[1]);
-      if (this.buf.length < start + len) {
-        return;
-      }
-      const body = this.buf.subarray(start, start + len).toString("utf8");
-      this.buf = this.buf.subarray(start + len);
-      try {
-        this.sent.fire(JSON.parse(body) as vscode.DebugProtocolMessage);
-      } catch {
-        // Not JSON: nothing VS Code could use.
-      }
-    }
-  }
-
-  handleMessage(message: vscode.DebugProtocolMessage): void {
-    if (this.ended || !this.proc.stdin?.writable) {
-      return;
-    }
-    const body = Buffer.from(JSON.stringify(message), "utf8");
-    this.proc.stdin.write(`Content-Length: ${body.length}\r\n\r\n`);
-    this.proc.stdin.write(body);
-  }
-
-  dispose(): void {
-    if (!this.ended) {
-      this.proc.kill();
-    }
-    this.sent.dispose();
-  }
 }
