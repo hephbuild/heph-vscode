@@ -9,10 +9,17 @@ import { RowRunner } from "./runner";
 // exit code; there is no per-test result parsing. The Debug profile runs the
 // debug row at the same place.
 //
-// A row carries no "this is a test" kind, so every non-debug row is an item.
+// A row carries no "this is a test" kind, so every non-debug row is an item,
+// and Run All is declined (`declinesRunAll`): it would start programs too.
 //
 // The ranges also give VS Code's own test UI: a gutter icon on each symbol's
 // line, and "Test: Run Test at Cursor" / "Run Tests in Current File".
+
+// "Run All" (no `include`) starts nothing; a run of chosen items (a file, a
+// test, "Run Tests in Current File", "Run Test at Cursor") does.
+export function declinesRunAll(req: { include?: readonly unknown[] }): boolean {
+  return req.include === undefined;
+}
 
 interface ItemData {
   uri: vscode.Uri;
@@ -136,15 +143,20 @@ export class HephTests implements vscode.Disposable {
       }
       item.children.forEach(visit);
     };
-    if (req.include) {
-      req.include.forEach(visit);
-    } else {
-      this.controller.items.forEach(visit);
-    }
+    req.include?.forEach(visit);
     return out;
   }
 
   private async run(req: vscode.TestRunRequest, token: vscode.CancellationToken, debug: boolean): Promise<void> {
+    if (declinesRunAll(req)) {
+      // A row carries no test/run kind, so "everything" would start program
+      // rows (a dev server) too. VS Code offers no way to hide Run All.
+      void vscode.window.showInformationMessage(
+        "heph: Run All is off. Run a file or a test from its item in the Test Explorer, or from its lens."
+      );
+      this.controller.createTestRun(req).end();
+      return;
+    }
     const run = this.controller.createTestRun(req);
     const items = this.leaves(req);
     for (const item of items) {

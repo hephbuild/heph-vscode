@@ -3,6 +3,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 
+import { declinesRunAll } from '../../v1/testing';
+
 // Against the fake heph only: it has no language server, so there are no
 // lenses, and the rows come from `heph inspect file --json` (runTest.ts writes
 // them to fake-targets.json for pay/pay_test.go). Its `run` logs its argv to
@@ -63,15 +65,26 @@ suite('v1 heph.run and the Test Explorer (fake heph)', function () {
 		assert.deepStrictEqual(runs(), []);
 	});
 
-	test('the Test Explorer runs every non-debug row of an open file', async () => {
+	test('Run All is declined; a request naming items is not', () => {
+		assert.ok(declinesRunAll({}));
+		assert.ok(declinesRunAll({ include: undefined }));
+		assert.ok(!declinesRunAll({ include: [] }));
+		assert.ok(!declinesRunAll({ include: [{ id: 'file' }] }));
+	});
+
+	test('the Test Explorer: Run All starts nothing, a file runs its non-debug rows', async () => {
 		const uri = vscode.Uri.file(path.join(workspaceDir!, 'pay', 'pay_test.go'));
 		await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri));
 		fs.rmSync(log(), { force: true });
-		// The tree fills in once the file's rows are back: until then a run
-		// runs nothing, so ask again (never while something ran).
+		// The tree fills in once the file's rows are back: until then "Run
+		// Tests in Current File" runs nothing, so ask again (never while
+		// something ran). Run All, asked alongside, must never start one.
 		for (let i = 0; i < 20 && runs().length === 0; i++) {
 			await vscode.commands.executeCommand('testing.runAll');
-			await new Promise((resolve) => setTimeout(resolve, 1000));
+			await new Promise((resolve) => setTimeout(resolve, 500));
+			assert.deepStrictEqual(runs(), [], 'Run All started a row');
+			await vscode.commands.executeCommand('testing.runCurrentFile');
+			await new Promise((resolve) => setTimeout(resolve, 500));
 		}
 		const got = await waitFor(async () => runs().sort(), (l) => l.length >= 3, 30_000);
 		assert.deepStrictEqual(got, [
