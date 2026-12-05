@@ -4,6 +4,7 @@ import { randomUUID } from "crypto";
 import {
   Endpoint,
   Prepared,
+  PreparedEndpoint,
   Row,
   attachPlan,
   commandLine,
@@ -34,7 +35,9 @@ import { canTellListening, freePorts, waitUntilReady } from "./ports";
 //   4. wait for the debug server the way its label allows (no timeout; the
 //      wait ends when the run exits), then attach with the label's
 //      configuration, filled from step 2. Ending the debug session stops the
-//      run, and the run exiting ends the session.
+//      run (after a moment to exit by itself), and the run exiting ends the
+//      session. A run that exits before its server is ready is retried from
+//      step 1 with new ports and a new ID, three tries in all.
 //
 // It never signals anything it did not start.
 
@@ -42,6 +45,22 @@ export const TASK_TYPE = "heph-run";
 export const DEBUG_TYPE = "heph";
 const LAST_KEY = "heph.v1.lastRun";
 export const HAS_LAST_CONTEXT = "heph.v1.actions.hasLast";
+// How long a debug run may take to exit by itself once its session ended.
+const STOP_GRACE_MS = 2000;
+// How many times a Debug click starts a run whose server never listened.
+const DEBUG_TRIES = 3;
+
+// One try of a Debug click: its run, and the port and paths to attach with.
+interface Attempt {
+  run: Running;
+  port: number;
+  prep: PreparedEndpoint | undefined;
+  exited: boolean;
+  // The program's exit code as its debug session reported it (DAP's
+  // `exited`): the run's own code is lost when a server that outlives the
+  // program (delve with --accept-multiclient) has to be stopped.
+  debuggeeExit?: number;
+}
 
 interface Running {
   // The run's exit code; `undefined` when it was stopped or never started.
@@ -200,73 +219,144 @@ export class RowRunner implements vscode.Disposable, vscode.DebugAdapterDescript
       return undefined;
     }
 
-    const picked = await freePorts(row.endpoints.length);
-    const ports: Record<string, number> = {};
-    row.endpoints.forEach((e, i) => (ports[e.name] = picked[i]));
-    const port = ports[endpoint.name];
-    const invocation = newInvocationId();
+    // Steps 1 to 3 with fresh ports and a fresh invocation ID.
+    const launch = async (): Promise<Attempt | undefined> => {
+      const picked = await freePorts(row.endpoints.length);
+      const ports: Record<string, number> = {};
+      row.endpoints.forEach((e, i) => (ports[e.name] = picked[i]));
+      const invocation = newInvocationId();
+      const prepared = await this.prepare(row, endpointArgv(row, ports, invocation, true));
+      if (!prepared) {
+        return undefined;
+      }
+      const run = await this.startTask(row, endpointArgv(row, ports, invocation, false));
+      const attempt: Attempt = {
+        run,
+        port: ports[endpoint.name],
+        prep: prepared.endpoints.find((e) => e.name === endpoint.name),
+        exited: false,
+      };
+      void run.done.then(() => (attempt.exited = true));
+      return attempt;
+    };
 
-    const prepared = await this.prepare(row, endpointArgv(row, ports, invocation, true));
-    if (!prepared) {
+    let attempt = await launch();
+    if (!attempt) {
       return undefined;
     }
-    const prep = prepared.endpoints.find((e) => e.name === endpoint.name);
+    // What `run` waits on: the last attempt's run, across retries.
+    let current = attempt.run;
+    let stopped = false;
+    let finish: (code: number | undefined) => void = () => undefined;
+    const done = new Promise<number | undefined>((resolve) => (finish = resolve));
 
-    const run = await this.startTask(row, endpointArgv(row, ports, invocation, false));
-    let exited = false;
+    void (async () => {
+      // Step 4. A run that exits before its port is ready had its port or its
+      // invocation ID taken, or its debugger failed to start: the spec's
+      // client retries from step 1, a few times.
+      for (let tries = 1; ; tries++) {
+        const a: Attempt = attempt;
+        current = a.run;
+        if (stopped) {
+          a.run.stop();
+        }
+        const ready = await vscode.window.withProgress(
+          {
+            location: vscode.ProgressLocation.Notification,
+            title: `heph: ${row.title}: waiting for the ${endpoint.protocol} server on 127.0.0.1:${a.port}`,
+            cancellable: true,
+          },
+          (_progress, token) => waitUntilReady(a.port, plan.ready, a.run.done, token)
+        );
+        if (ready) {
+          this.attach(row, endpoint, a);
+          const code = await a.run.done;
+          finish(code ?? a.debuggeeExit);
+          return;
+        }
+        if (!a.exited) {
+          // The wait was cancelled.
+          a.run.stop();
+          finish(await a.run.done);
+          return;
+        }
+        const code = await a.run.done;
+        if (stopped || tries >= DEBUG_TRIES) {
+          if (!stopped) {
+            void vscode.window.showWarningMessage(
+              `heph: ${row.title} exited before its ${endpoint.protocol} server listened` +
+                (tries > 1 ? `, ${tries} times` : "") +
+                "; see its terminal."
+            );
+          }
+          finish(code);
+          return;
+        }
+        this.output.appendLine(`heph: ${row.title}: exited before its server listened; retrying with new ports and a new invocation ID`);
+        const next = await launch();
+        if (!next) {
+          finish(code);
+          return;
+        }
+        attempt = next;
+      }
+    })();
+    return {
+      done,
+      stop: () => {
+        stopped = true;
+        current.stop();
+      },
+    };
+  }
+
+  // Attaches to a run whose server is ready. Ending the session stops the
+  // run, and the run exiting ends the session.
+  private attach(row: Row, endpoint: Endpoint, a: Attempt): void {
+    const runId = randomUUID();
+    const config = { ...attachPlan(endpoint.protocol, a.port, a.prep)!.config, name: `heph: ${row.title}`, hephRunId: runId };
+    this.output.appendLine(`heph: ${row.title}: attaching with ${JSON.stringify(config)}`);
     let session: vscode.DebugSession | undefined;
-    void run.done.then(() => {
-      exited = true;
+    const subs = [
+      vscode.debug.registerDebugAdapterTrackerFactory("*", {
+        createDebugAdapterTracker: (s) =>
+          s.configuration.hephRunId === runId
+            ? {
+                onDidSendMessage: (m: { type?: string; event?: string; body?: { exitCode?: unknown } }) => {
+                  if (m.type === "event" && m.event === "exited" && typeof m.body?.exitCode === "number") {
+                    a.debuggeeExit = m.body.exitCode;
+                  }
+                },
+              }
+            : undefined,
+      }),
+      vscode.debug.onDidStartDebugSession((s) => {
+        if (s.configuration.hephRunId === runId) {
+          session = s;
+          if (a.exited) {
+            void vscode.debug.stopDebugging(s);
+          }
+        }
+      }),
+      vscode.debug.onDidTerminateDebugSession((s) => {
+        if (s.configuration.hephRunId === runId) {
+          // A program that finished ends the session before its own exit
+          // arrives: give it a moment to exit with its code, then stop a
+          // server that outlives its client (delve with
+          // --accept-multiclient).
+          const timer = setTimeout(() => a.run.stop(), STOP_GRACE_MS);
+          void a.run.done.finally(() => clearTimeout(timer));
+        }
+      }),
+    ];
+    void a.run.done.then(() => {
+      subs.forEach((s) => s.dispose());
       if (session) {
         void vscode.debug.stopDebugging(session);
       }
     });
-
-    void (async () => {
-      const ready = await vscode.window.withProgress(
-        {
-          location: vscode.ProgressLocation.Notification,
-          title: `heph: ${row.title}: waiting for the ${endpoint.protocol} server on 127.0.0.1:${port}`,
-          cancellable: true,
-        },
-        (_progress, token) => waitUntilReady(port, plan.ready, run.done, token)
-      );
-      if (!ready) {
-        if (exited) {
-          void vscode.window.showWarningMessage(
-            `heph: ${row.title} exited before its ${endpoint.protocol} server listened on 127.0.0.1:${port}; see its terminal.`
-          );
-        } else {
-          run.stop();
-        }
-        return;
-      }
-      const runId = randomUUID();
-      const config = { ...attachPlan(endpoint.protocol, port, prep)!.config, name: `heph: ${row.title}`, hephRunId: runId };
-      this.output.appendLine(`heph: ${row.title}: attaching with ${JSON.stringify(config)}`);
-      const subs = [
-        vscode.debug.onDidStartDebugSession((s) => {
-          if (s.configuration.hephRunId === runId) {
-            session = s;
-            if (exited) {
-              void vscode.debug.stopDebugging(s);
-            }
-          }
-        }),
-        vscode.debug.onDidTerminateDebugSession((s) => {
-          if (s.configuration.hephRunId === runId) {
-            run.stop();
-          }
-        }),
-      ];
-      void run.done.finally(() => subs.forEach((s) => s.dispose()));
-      const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(row.cwd));
-      const ok = await vscode.debug.startDebugging(folder, config);
-      if (!ok) {
-        run.stop();
-      }
-    })();
-    return run;
+    const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(row.cwd));
+    void Promise.resolve(vscode.debug.startDebugging(folder, config)).then((ok) => !ok && a.run.stop());
   }
 
   // The prepare step: builds what the run needs, in the background, and

@@ -162,6 +162,65 @@ function makeWorkspace(): { dir: string; expectedKeys: string[]; fakeBin?: strin
 			].join('\n')
 		);
 		fs.writeFileSync(path.join(dir, 'act', 'x.sh'), ['# tests', 't_alpha() {', '}', 't_beta() {', '}', ''].join('\n'));
+
+		// `js/`: a debug row (heph's endpoints) for `js/app.js`, a node
+		// script run from the invocation sandbox under `--inspect-brk`, which
+		// VS Code's built-in js-debug attaches to.
+		fs.appendFileSync(path.join(dir, '.hephconfig'), '  - builtin: bash\n');
+		fs.mkdirSync(path.join(dir, 'js'));
+		fs.writeFileSync(
+			path.join(dir, 'js', 'BUILD'),
+			[
+				'target(',
+				'    name = "dbg",',
+				'    driver = "bash",',
+				'    entrypoint = True,',
+				'    doc = "Debug script",',
+				'    deps = [file("app.js")],',
+				'    run = \'exec node --inspect-brk=${endpoint:debug} "$SRC"\',',
+				'    endpoints = {"debug": heph.core.endpoint(protocol = "v8-inspector", port = 9229)},',
+				'    attach = ["*.js"],',
+				')',
+				'',
+			].join('\n')
+		);
+		fs.writeFileSync(path.join(dir, 'js', 'app.js'), ['const x = 1;', 'console.log("hello", x);', ''].join('\n'));
+
+		// `gopay/`, with $HEPH_TEST_GO_PLUGIN (`<manifest url> <checksum>`, the
+		// go plugin of the heph under test) and `go` on PATH: plugin-go's
+		// `test_debug` row, delve, attached by the Go extension.
+		const goPlugin = process.env.HEPH_TEST_GO_PLUGIN?.trim().split(/\s+/);
+		if (goPlugin) {
+			const [url, checksum] = goPlugin;
+			fs.appendFileSync(
+				path.join(dir, '.hephconfig'),
+				`  - url: ${url}\n` + (checksum ? `    checksum: ${checksum}\n` : '') + '    options:\n      gotool: host\n'
+			);
+			const goarch = process.arch === 'x64' ? 'amd64' : process.arch;
+			fs.writeFileSync(
+				path.join(dir, 'BUILD'),
+				`provider_state(provider = "go", variants = {"host": {"goos": "${process.platform}", "goarch": "${goarch}"}})\n`
+			);
+			fs.writeFileSync(path.join(dir, 'go.mod'), 'module example.com/hephtest\n\ngo 1.21\n');
+			fs.mkdirSync(path.join(dir, 'gopay'));
+			fs.writeFileSync(path.join(dir, 'gopay', 'pay.go'), 'package gopay\n\nfunc Add(a, b int) int {\n\treturn a + b\n}\n');
+			fs.writeFileSync(
+				path.join(dir, 'gopay', 'pay_test.go'),
+				[
+					'package gopay',
+					'',
+					'import "testing"',
+					'',
+					'func TestAdd(t *testing.T) {',
+					'\tgot := Add(1, 2)',
+					'\tif got != 3 {',
+					'\t\tt.Fatalf("got %d", got)',
+					'\t}',
+					'}',
+					'',
+				].join('\n')
+			);
+		}
 	}
 	fs.writeFileSync(path.join(dir, 'ci.hephconfig'), '');
 	fs.mkdirSync(path.join(dir, '.vscode'));
@@ -187,6 +246,16 @@ async function main() {
 
 		// .hephconfig completion goes through the Red Hat YAML extension.
 		await runVSCodeCommand(['--install-extension', 'redhat.vscode-yaml'], { reuseMachineInstall: false });
+		// Go debugging attaches through the Go extension. It stays in the
+		// shared test profile, where it would claim `_test.go` files from the
+		// Test Explorer tests, so other runs remove it.
+		if (process.env.HEPH_TEST_GO_PLUGIN) {
+			await runVSCodeCommand(['--install-extension', 'golang.go'], { reuseMachineInstall: false });
+		} else {
+			await runVSCodeCommand(['--uninstall-extension', 'golang.go'], { reuseMachineInstall: false }).catch(
+				() => undefined
+			);
+		}
 
 		const workspace = makeWorkspace();
 
@@ -199,6 +268,7 @@ async function main() {
 				HEPH_TEST_WORKSPACE: workspace.dir,
 				HEPH_TEST_EXPECTED_KEYS: workspace.expectedKeys.join(','),
 				...(workspace.fakeBin ? { HEPH_TEST_FAKE_BIN: workspace.fakeBin } : {}),
+				...(process.env.HEPH_TEST_GO_PLUGIN && !workspace.fakeBin ? { HEPH_TEST_GO: '1' } : {}),
 			},
 		});
 	} catch (err) {

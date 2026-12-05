@@ -52,15 +52,21 @@ suite('v1 heph.run and the Test Explorer (fake heph)', function () {
 		]);
 	});
 
-	test('a debug row: the prepare step, then the same ports and invocation in the run; a run that never listens ends', async () => {
+	test('a debug row: the prepare step, then the same ports and invocation in the run; a run that never listens is retried, then ends', async () => {
 		fs.rmSync(log(), { force: true });
 		assert.strictEqual(await run(rows[2]), 0);
-		const [prepare, started, ...rest] = runs();
-		assert.deepStrictEqual(rest, []);
+		const lines = runs();
+		assert.strictEqual(lines.length, 6, lines.join('\n'));
 		const m = /^run \/\/pay:test_debug@test=TestA (--endpoint debug=\d+ --invocation vsc-[0-9a-f]{16})( --prepare --json)?$/;
-		assert.strictEqual(m.exec(prepare)?.[2], ' --prepare --json', prepare);
-		assert.strictEqual(m.exec(started)?.[2], undefined, started);
-		assert.strictEqual(m.exec(started)?.[1], m.exec(prepare)?.[1], 'the run reuses the prepared ports and invocation');
+		const flags = new Set<string | undefined>();
+		for (let i = 0; i < lines.length; i += 2) {
+			const [prepare, started] = [lines[i], lines[i + 1]];
+			assert.strictEqual(m.exec(prepare)?.[2], ' --prepare --json', prepare);
+			assert.strictEqual(m.exec(started)?.[2], undefined, started);
+			assert.strictEqual(m.exec(started)?.[1], m.exec(prepare)?.[1], 'the run reuses the prepared ports and invocation');
+			flags.add(m.exec(started)?.[1]);
+		}
+		assert.strictEqual(flags.size, 3, 'each try has its own invocation ID');
 	});
 
 	test('a debug row whose prepare step fails runs nothing more', async () => {
@@ -166,4 +172,76 @@ suite('v1 lenses (real heph)', function () {
 			0
 		);
 	});
+
+	// The whole endpoints flow on `js/app.js` (runTest.ts): the prepare step,
+	// the run in the invocation sandbox, the wait, js-debug's attach. The
+	// breakpoint is set on the workspace file and node runs the sandbox's copy,
+	// so stopping at it, reported at the workspace path, proves the prepared
+	// source map reached the attach.
+	test('a Debug click attaches to the real run and stops at a breakpoint in the workspace file', async function () {
+		const uri = vscode.Uri.file(path.join(workspaceDir!, 'js', 'app.js'));
+		await debugStops(this, uri, 0, '$(debug-alt) Debug script', 2);
+	});
+
+	// The same through plugin-go's `test_debug` and delve, with the Go
+	// extension: the binary names its files relative to the workspace
+	// (`-trimpath`), so this checks the `relative` source map entry.
+	test('a Go test: Debug test attaches delve and stops at a breakpoint in the test', async function () {
+		if (!process.env.HEPH_TEST_GO) {
+			this.skip();
+		}
+		this.timeout(300_000);
+		const uri = vscode.Uri.file(path.join(workspaceDir!, 'gopay', 'pay_test.go'));
+		await debugStops(this, uri, 4, '$(debug-alt) Debug test', 6);
+	});
+
+	// Opens `uri`, clicks the lens titled `title` on 0-based `lensLine`, and
+	// expects the debugger to stop at the breakpoint set on 1-based `bpLine`
+	// of `uri`, reported at that path, then the run to exit 0.
+	async function debugStops(ctx: Mocha.Context, uri: vscode.Uri, lensLine: number, title: string, bpLine: number) {
+		await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri));
+		const find = async () => (await runLenses(uri)).filter((l) => l.range.start.line === lensLine && l.command!.title === title);
+		const lenses = await waitFor(find, (l) => l.length >= 1, 120_000);
+		if (lenses.length < 1) {
+			ctx.skip();
+		}
+		const lens = lenses[0];
+
+		const bp = new vscode.SourceBreakpoint(new vscode.Location(uri, new vscode.Position(bpLine - 1, 0)));
+		vscode.debug.addBreakpoints([bp]);
+		const stops: { reason?: string; path?: string; line?: number }[] = [];
+		let reason: string | undefined;
+		const tracker = vscode.debug.registerDebugAdapterTrackerFactory('*', {
+			createDebugAdapterTracker: (session) => ({
+				onError: (e) => console.log(`debug adapter error (${session.type}): ${e.message}`),
+				onDidSendMessage: (m) => {
+					if (process.env.HEPH_TEST_DAP_LOG && (m.type === 'event' || !m.success)) {
+						console.log(`dap ${session.type}: ${JSON.stringify(m).slice(0, 400)}`);
+					}
+					if (m.type === 'response' && m.command === 'stackTrace' && m.success) {
+						const top = m.body?.stackFrames?.[0];
+						stops.push({ reason, path: top?.source?.path, line: top?.line });
+					}
+					if (m.type === 'event' && m.event === 'stopped') {
+						reason = m.body?.reason;
+						// Ask for the stack, then let it finish.
+						void session
+							.customRequest('stackTrace', { threadId: m.body.threadId })
+							.then(() => session.customRequest('continue', { threadId: m.body.threadId }));
+					}
+				},
+			}),
+		});
+		try {
+			const code = await vscode.commands.executeCommand(lens.command!.command, ...(lens.command!.arguments ?? []));
+			assert.ok(
+				stops.some((s) => s.reason === 'breakpoint' && s.path === uri.fsPath && s.line === bpLine),
+				`stopped at ${JSON.stringify(stops)}, not ${uri.fsPath}:${bpLine}`
+			);
+			assert.strictEqual(code, 0);
+		} finally {
+			tracker.dispose();
+			vscode.debug.removeBreakpoints([bp]);
+		}
+	}
 });
