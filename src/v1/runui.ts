@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { FileTargets, Row, commandLine, lensTitle, parseRow, rowLines, rowsAtLine, runKey, skippedNote } from "./rows";
+import { FileTargets, Row, commandLine, isDebugRow, lensTitle, parseRow, rowLines, rowsAtLine, runKey, skippedNote } from "./rows";
 import { FileTargetsStore } from "./filetargets";
 import { RUN_COMMAND } from "./lsp";
 import { RowRunner } from "./runner";
@@ -86,8 +86,8 @@ export class RunCommands implements vscode.Disposable {
     const before = this.runPaths.has(p) + "," + this.debugPaths.has(p);
     const rows = targets?.rows ?? [];
     const set = (paths: Set<string>, on: boolean) => (on ? paths.add(p) : paths.delete(p));
-    set(this.runPaths, rows.some((r) => !r.debug));
-    set(this.debugPaths, rows.some((r) => r.debug));
+    set(this.runPaths, rows.some((r) => !isDebugRow(r)));
+    set(this.debugPaths, rows.some((r) => isDebugRow(r)));
     if (before !== this.runPaths.has(p) + "," + this.debugPaths.has(p)) {
       void vscode.commands.executeCommand("setContext", RUN_PATHS, [...this.runPaths]);
       void vscode.commands.executeCommand("setContext", DEBUG_PATHS, [...this.debugPaths]);
@@ -147,7 +147,7 @@ export class RunCommands implements vscode.Disposable {
     if (!ft) {
       return undefined;
     }
-    const rows = ft.rows.filter((r) => !!r.debug === debug);
+    const rows = ft.rows.filter((r) => isDebugRow(r) === debug);
     if (!rows.length) {
       void vscode.window.showInformationMessage(
         `heph: nothing to ${debug ? "debug" : "run"} in ${vscode.workspace.asRelativePath(doc.uri)}${skippedNote(ft)}.`

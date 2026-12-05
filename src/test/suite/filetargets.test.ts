@@ -52,16 +52,31 @@ suite('v1 heph.run and the Test Explorer (fake heph)', function () {
 		]);
 	});
 
-	test('a debug row runs with --param <port_param>=<free port>; a run that never listens ends', async () => {
+	test('a debug row: the prepare step, then the same ports and invocation in the run; a run that never listens ends', async () => {
 		fs.rmSync(log(), { force: true });
 		assert.strictEqual(await run(rows[2]), 0);
-		assert.match(runs().join('\n'), /^run \/\/pay:test_debug@test=TestA --param port=\d+$/);
+		const [prepare, started, ...rest] = runs();
+		assert.deepStrictEqual(rest, []);
+		const m = /^run \/\/pay:test_debug@test=TestA (--endpoint debug=\d+ --invocation vsc-[0-9a-f]{16})( --prepare --json)?$/;
+		assert.strictEqual(m.exec(prepare)?.[2], ' --prepare --json', prepare);
+		assert.strictEqual(m.exec(started)?.[2], undefined, started);
+		assert.strictEqual(m.exec(started)?.[1], m.exec(prepare)?.[1], 'the run reuses the prepared ports and invocation');
+	});
+
+	test('a debug row whose prepare step fails runs nothing more', async () => {
+		fs.rmSync(log(), { force: true });
+		const addr = '//pay:test_debug@test=TestFAIL';
+		assert.strictEqual(await run({ ...rows[2], addr, argv: [fakeBin, 'run', addr] }), undefined);
+		assert.strictEqual(runs().length, 1);
+		assert.match(runs()[0], / --prepare --json$/);
 	});
 
 	test('a row of another shape is refused, nothing runs', async () => {
 		fs.rmSync(log(), { force: true });
 		assert.strictEqual(await run({ addr: '//x' }), undefined);
-		assert.strictEqual(await run({ ...rows[1], debug: { protocol: 'dap', port_param: '--evil' } }), undefined);
+		assert.strictEqual(await run({ ...rows[1], endpoints: [{ name: '--evil', protocol: 'dap', port: 1 }] }), undefined);
+		// A heph from before endpoints.
+		assert.strictEqual(await run({ ...rows[1], debug: { protocol: 'dap', port_param: 'port' } }), undefined);
 		assert.deepStrictEqual(runs(), []);
 	});
 

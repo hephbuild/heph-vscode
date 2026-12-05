@@ -3,14 +3,17 @@ import * as assert from 'assert';
 import {
 	attachPlan,
 	commandLine,
-	debugArgv,
 	debugCounterpart,
+	endpointArgv,
+	isDebugRow,
 	lensTitle,
 	parseFileTargets,
+	parsePrepared,
 	parseRow,
 	rowsAtLine,
 	testTree,
 } from '../../v1/rows';
+import { procNetListens } from '../../v1/ports';
 
 // Example 6 of the attached targets spec (O19), `heph inspect file
 // go/payments/refund_test.go --json` (lines 1-based), with the rows the spec
@@ -18,6 +21,7 @@ import {
 const HEPH = '/nix/store/x-heph/bin/heph';
 const CWD = '/home/me/repo';
 const target = (name: string, args: Record<string, string>) => ({ package: 'go/payments', name, args });
+const DELVE = { name: 'debug', protocol: 'delve', port: 2345, dial: false };
 const example = {
 	file: 'go/payments/refund_test.go',
 	line: null,
@@ -27,7 +31,7 @@ const example = {
 			title: 'Test package', doc: 'Every test in //go/payments, cached. …',
 			at: { kind: 'file', line: null, end_line: null, symbol: null },
 			argv: [HEPH, 'run', '--force', '//go/payments:test@v=host'],
-			cwd: CWD, entrypoint: false, cached: true, debug: null,
+			cwd: CWD, entrypoint: false, cached: true, endpoints: [],
 		},
 		{
 			addr: '//go/payments:test_file@test="TestRefund|TestRefundPartial",v=host',
@@ -35,21 +39,21 @@ const example = {
 			title: "Run this file's tests", doc: '',
 			at: { kind: 'file', line: null, end_line: null, symbol: null },
 			argv: [HEPH, 'run', '//go/payments:test_file@test="TestRefund|TestRefundPartial",v=host'],
-			cwd: CWD, entrypoint: true, cached: false, debug: null,
+			cwd: CWD, entrypoint: true, cached: false, endpoints: [],
 		},
 		{
 			addr: '//go/payments:test_run@test=TestRefund,v=host', target: target('test_run', { test: 'TestRefund', v: 'host' }),
 			title: 'Run test', doc: 'One test function of //go/payments, uncached, …',
 			at: { kind: 'symbol', line: 12, end_line: 36, symbol: 'TestRefund' },
 			argv: [HEPH, 'run', '//go/payments:test_run@test=TestRefund,v=host'],
-			cwd: CWD, entrypoint: true, cached: false, debug: null,
+			cwd: CWD, entrypoint: true, cached: false, endpoints: [],
 		},
 		{
 			addr: '//go/payments:test_debug@test=TestRefund,v=host', target: target('test_debug', { test: 'TestRefund', v: 'host' }),
 			title: 'Debug test', doc: '',
 			at: { kind: 'symbol', line: 12, end_line: 36, symbol: 'TestRefund' },
 			argv: [HEPH, 'run', '//go/payments:test_debug@test=TestRefund,v=host'],
-			cwd: CWD, entrypoint: true, cached: false, debug: { protocol: 'delve', port_param: 'port' },
+			cwd: CWD, entrypoint: true, cached: false, endpoints: [DELVE],
 		},
 		{
 			addr: '//go/payments:test_run@test=TestRefundPartial,v=host',
@@ -57,7 +61,7 @@ const example = {
 			title: 'Run test', doc: 'One test function of //go/payments, uncached, …',
 			at: { kind: 'symbol', line: 37, end_line: 58, symbol: 'TestRefundPartial' },
 			argv: [HEPH, 'run', '//go/payments:test_run@test=TestRefundPartial,v=host'],
-			cwd: CWD, entrypoint: true, cached: false, debug: null,
+			cwd: CWD, entrypoint: true, cached: false, endpoints: [],
 		},
 		{
 			addr: '//go/payments:test_debug@test=TestRefundPartial,v=host',
@@ -65,7 +69,7 @@ const example = {
 			title: 'Debug test', doc: '',
 			at: { kind: 'symbol', line: 37, end_line: 58, symbol: 'TestRefundPartial' },
 			argv: [HEPH, 'run', '//go/payments:test_debug@test=TestRefundPartial,v=host'],
-			cwd: CWD, entrypoint: true, cached: false, debug: { protocol: 'delve', port_param: 'port' },
+			cwd: CWD, entrypoint: true, cached: false, endpoints: [DELVE],
 		},
 	],
 	skipped: [{ addr: '//web/x:tests_run', reason: 'value_unaddressable', line: 33 }],
@@ -76,7 +80,7 @@ suite('v1 rows (heph/fileTargets)', () => {
 		const withExtra = { ...example, future: 1, rows: example.rows.map((r) => ({ ...r, extra: true })) };
 		const ft = parseFileTargets(withExtra)!;
 		assert.strictEqual(ft.rows.length, 6);
-		assert.deepStrictEqual(ft.rows[3].debug, { protocol: 'delve', port_param: 'port' });
+		assert.deepStrictEqual(ft.rows[3].endpoints, [DELVE]);
 		assert.deepStrictEqual(ft.rows[2].at, { kind: 'symbol', line: 12, end_line: 36, symbol: 'TestRefund' });
 		assert.strictEqual(ft.rows[0].cached, true);
 		assert.deepStrictEqual(ft.rows[0].target, target('test', { v: 'host' }));
@@ -99,9 +103,18 @@ suite('v1 rows (heph/fileTargets)', () => {
 			{ ...ok, at: null },
 			{ ...ok, at: { kind: 'symbol', line: null, end_line: null, symbol: 'X' } },
 			{ ...ok, at: { ...ok.at, line: 0 } },
-			{ ...ok, debug: { protocol: 'delve' } },
-			{ ...ok, debug: { protocol: 'delve', port_param: '--listen' } },
-			{ ...ok, debug: { protocol: 'Delve!', port_param: 'port' } },
+			{ ...ok, endpoints: {} },
+			{ ...ok, endpoints: [{ name: 'debug', protocol: 'delve' }] },
+			{ ...ok, endpoints: [{ ...DELVE, name: '--listen' }] },
+			{ ...ok, endpoints: [{ ...DELVE, protocol: 'Delve!' }] },
+			{ ...ok, endpoints: [{ ...DELVE, port: 0 }] },
+			{ ...ok, endpoints: [{ ...DELVE, port: 65536 }] },
+			{ ...ok, endpoints: [{ ...DELVE, port: 1.5 }] },
+			{ ...ok, endpoints: [{ ...DELVE, port: '2345' }] },
+			{ ...ok, endpoints: [{ ...DELVE, dial: 'no' }] },
+			{ ...ok, endpoints: [DELVE, { ...DELVE, port: 1 }] },
+			// A heph from before endpoints: its debug row would hang as a run row.
+			{ ...ok, debug: { protocol: 'delve', port_param: 'port' } },
 		];
 		const ft = parseFileTargets({ rows: [...bad, ok], skipped: [] })!;
 		assert.deepStrictEqual(ft.rows.map((r) => r.addr), [ok.addr]);
@@ -114,18 +127,57 @@ suite('v1 rows (heph/fileTargets)', () => {
 		assert.deepStrictEqual(rowsAtLine([r], 3), [r]);
 	});
 
-	test('a debug click adds --param <port_param>=N and nothing else', () => {
+	test('endpoints parse sorted by name; an unset dial is false', () => {
+		const r = parseRow({ ...example.rows[3], endpoints: [{ name: 'web', protocol: 'http', port: 8080 }, DELVE] })!;
+		assert.deepStrictEqual(r.endpoints, [DELVE, { name: 'web', protocol: 'http', port: 8080, dial: false }]);
+		assert.deepStrictEqual(parseRow({ ...example.rows[3], endpoints: null })!.endpoints, []);
+	});
+
+	test('a debug row has an endpoint whose label the extension knows, served by the target', () => {
 		const ft = parseFileTargets(example)!;
-		const dbg = ft.rows[3];
-		assert.deepStrictEqual(debugArgv(dbg, 41234), [
-			HEPH, 'run', '//go/payments:test_debug@test=TestRefund,v=host', '--param', 'port=41234',
+		assert.ok(isDebugRow(ft.rows[3]));
+		assert.ok(!isDebugRow(ft.rows[2]));
+		assert.ok(!isDebugRow({ ...ft.rows[3], endpoints: [{ ...DELVE, protocol: 'jdwp' }] }), 'unknown label');
+		assert.ok(!isDebugRow({ ...ft.rows[3], endpoints: [{ ...DELVE, protocol: 'http' }] }), 'not a debugger');
+		assert.ok(!isDebugRow({ ...ft.rows[3], endpoints: [{ ...DELVE, dial: true }] }), 'dials out');
+		assert.strictEqual(lensTitle(ft.rows[3]), '$(debug-alt) Debug test');
+		assert.strictEqual(lensTitle({ ...ft.rows[3], endpoints: [{ ...DELVE, protocol: 'jdwp' }] }), '$(play) Debug test');
+	});
+
+	test('a debug click adds --endpoint for every endpoint, --invocation, and --prepare --json for the prepare step', () => {
+		const ft = parseFileTargets(example)!;
+		const dbg = { ...ft.rows[3], endpoints: [DELVE, { name: 'web', protocol: 'http', port: 8080, dial: false }] };
+		const addr = '//go/payments:test_debug@test=TestRefund,v=host';
+		assert.deepStrictEqual(endpointArgv(dbg, { debug: 41234, web: 41235 }, 'vsc-1', true), [
+			HEPH, 'run', addr, '--endpoint', 'debug=41234', '--endpoint', 'web=41235', '--invocation', 'vsc-1', '--prepare', '--json',
 		]);
-		assert.deepStrictEqual(dbg.argv, example.rows[3].argv, 'the row is not changed');
-		// Trailing args go after `--`, so the param goes before it.
-		const withArgs = { ...dbg, argv: [...dbg.argv, '--', '-test.v'] };
-		assert.deepStrictEqual(debugArgv(withArgs, 7).slice(3), ['--param', 'port=7', '--', '-test.v']);
-		// A run row's argv is run as is.
-		assert.deepStrictEqual(debugArgv(ft.rows[2], 7), example.rows[2].argv);
+		assert.deepStrictEqual(endpointArgv(dbg, { debug: 41234, web: 41235 }, 'vsc-1', false), [
+			HEPH, 'run', addr, '--endpoint', 'debug=41234', '--endpoint', 'web=41235', '--invocation', 'vsc-1',
+		]);
+		assert.deepStrictEqual(ft.rows[3].argv, example.rows[3].argv, 'the row is not changed');
+		// Trailing args go after `--`, so the flags go before it.
+		const withArgs = { ...ft.rows[3], argv: [...ft.rows[3].argv, '--', '-test.v'] };
+		assert.deepStrictEqual(endpointArgv(withArgs, { debug: 7 }, 'x', false).slice(3), [
+			'--endpoint', 'debug=7', '--invocation', 'x', '--', '-test.v',
+		]);
+	});
+
+	test('the prepare record', () => {
+		const record = {
+			addr: '//parser:parser_test_debug@test=parses_empty', invocation: 'vsc-7f3a', sandbox: '/s/id-vsc-7f3a/ws', future: 1,
+			endpoints: [{
+				name: 'debug', protocol: 'gdb-remote', address: '127.0.0.1:41234', dial: false,
+				source_map: [{ origin: 'relative', from: '', to: CWD }, { origin: 'invocation', from: '/s/id-vsc-7f3a/ws', to: CWD }, { bad: 1 }],
+				program: '/s/id-vsc-7f3a/ws/parser/test_bin',
+			}],
+		};
+		assert.deepStrictEqual(parsePrepared(record), {
+			addr: record.addr, invocation: 'vsc-7f3a', sandbox: '/s/id-vsc-7f3a/ws',
+			endpoints: [{ ...record.endpoints[0], source_map: record.endpoints[0].source_map.slice(0, 2) }],
+		});
+		assert.strictEqual(parsePrepared({ ...record, endpoints: [{ name: 'debug' }] }), undefined);
+		assert.strictEqual(parsePrepared({ rows: [] }), undefined);
+		assert.strictEqual(parsePrepared({ ...record, endpoints: [{ ...record.endpoints[0], program: null }] })!.endpoints[0].program, null);
 	});
 
 	test('lens titles: the doc title with a run or debug affordance', () => {
@@ -200,15 +252,50 @@ suite('v1 rows (heph/fileTargets)', () => {
 		assert.notStrictEqual(tree[0].id, tree[1].id);
 	});
 
-	test('attach configurations by protocol; an unknown protocol has none', () => {
+	test('attach configurations by label; an unknown label has none', () => {
 		assert.deepStrictEqual(attachPlan('delve', 1234), {
 			config: { type: 'go', request: 'attach', mode: 'remote', host: '127.0.0.1', port: 1234 },
 			extension: { id: 'golang.go', name: 'Go' },
+			ready: 'connect',
 		});
 		assert.strictEqual(attachPlan('v8-inspector', 1)!.config.type, 'node');
+		assert.strictEqual(attachPlan('bun-inspector', 3)!.config.url, 'ws://127.0.0.1:3/heph');
 		assert.deepStrictEqual(attachPlan('debugpy', 5)!.config.connect, { host: '127.0.0.1', port: 5 });
-		assert.deepStrictEqual(attachPlan('gdbserver', 7)!.config.processCreateCommands, ['gdb-remote 127.0.0.1:7']);
+		assert.deepStrictEqual(attachPlan('gdb-remote', 7)!.config.processCreateCommands, ['gdb-remote 127.0.0.1:7']);
+		assert.strictEqual(attachPlan('gdb-remote', 7)!.ready, 'listen', 'one session: never probed');
 		assert.deepStrictEqual(attachPlan('dap', 9)!.config.hephAdapter, { port: 9 });
+		assert.strictEqual(attachPlan('gdbserver', 9), undefined, 'the label is gdb-remote');
 		assert.strictEqual(attachPlan('jdwp', 9), undefined);
+	});
+
+	test('attach configurations carry the prepare step\'s source map and program', () => {
+		const sb = '/home/me/.heph/sandbox/x/id-vsc-1/ws';
+		const prep = (protocol: string, program: string | null = null) => ({
+			name: 'debug', protocol, address: '127.0.0.1:7', dial: false, program,
+			source_map: [{ origin: 'relative', from: '', to: CWD }, { origin: 'invocation', from: sb, to: CWD }],
+		});
+		assert.deepStrictEqual(attachPlan('delve', 7, prep('delve'))!.config.substitutePath, [
+			{ from: `${CWD}/`, to: '' },
+			{ from: `${CWD}/`, to: `${sb}/` },
+		]);
+		const node = attachPlan('v8-inspector', 7, prep('v8-inspector'))!.config;
+		assert.deepStrictEqual([node.localRoot, node.remoteRoot], [CWD, sb]);
+		assert.deepStrictEqual(attachPlan('debugpy', 7, prep('debugpy'))!.config.pathMappings, [{ localRoot: CWD, remoteRoot: sb }]);
+		const lldb = attachPlan('gdb-remote', 7, prep('gdb-remote', `${sb}/parser/test "bin"`))!.config;
+		assert.deepStrictEqual(lldb.targetCreateCommands, [`target create "${sb}/parser/test \\"bin\\""`]);
+		assert.strictEqual(lldb.relativePathBase, CWD);
+		assert.deepStrictEqual(lldb.sourceMap, { [sb]: CWD });
+	});
+
+	test('the listening state from /proc/net/tcp, without connecting', () => {
+		const table = [
+			'  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode',
+			'   0: 0100007F:A0E2 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 1 1',
+			'   1: 0100007F:1F90 0100007F:D3F2 01 00000000:00000000 00:00000000 00000000  1000        0 2 1',
+		].join('\n');
+		assert.ok(procNetListens(table, 41186));
+		assert.ok(!procNetListens(table, 8080), 'established, not listening');
+		assert.ok(!procNetListens(table, 2345));
+		assert.ok(!procNetListens('', 41186));
 	});
 });

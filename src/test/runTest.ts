@@ -6,7 +6,9 @@ import { downloadAndUnzipVSCode, runTests, runVSCodeCommand } from '@vscode/test
 
 // A stand-in for heph1 that knows `tool config-schema`, `inspect file --json`
 // (rows for pay/pay_test.go, none elsewhere) and `run` (logs its argv to
-// runs.log beside itself; exits 3 when an argument says FAIL). Anything else
+// runs.log beside itself; exits 3 when an argument says FAIL; with
+// `--prepare`, prints a `PrepareEntry` for the `--endpoint`s and
+// `--invocation` it was given, every endpoint labelled `dap`). Anything else
 // (e.g. the language server's `tool build-lsp`) fails, which the extension
 // reports and otherwise ignores: rows then come from `inspect file`, and no
 // lens is served.
@@ -26,7 +28,7 @@ const FAKE_SCHEMA = {
 function fakeTargets(bin: string, root: string) {
 	const row = (addr: string, title: string, at: object, extra: object = {}) => ({
 		addr, target: null, title, doc: '', at,
-		argv: [bin, 'run', addr], cwd: root, entrypoint: true, cached: false, debug: null, ...extra,
+		argv: [bin, 'run', addr], cwd: root, entrypoint: true, cached: false, endpoints: [], ...extra,
 	});
 	const sym = (line: number, end: number, symbol: string) => ({ kind: 'symbol', line, end_line: end, symbol });
 	return {
@@ -36,7 +38,7 @@ function fakeTargets(bin: string, root: string) {
 			row('//pay:test', 'Test package', { kind: 'file', line: null, end_line: null, symbol: null },
 				{ argv: [bin, 'run', '--force', '//pay:test'], entrypoint: false, cached: true }),
 			row('//pay:test_run@test=TestA', 'Run test', sym(3, 6, 'TestA')),
-			row('//pay:test_debug@test=TestA', 'Debug test', sym(3, 6, 'TestA'), { debug: { protocol: 'dap', port_param: 'port' } }),
+			row('//pay:test_debug@test=TestA', 'Debug test', sym(3, 6, 'TestA'), { endpoints: [{ name: 'debug', protocol: 'dap', port: 2345, dial: false }] }),
 			row('//pay:test_run@test=TestFAIL', 'Run test', sym(7, 9, 'TestFAIL')),
 		],
 		skipped: [{ addr: '//pay:xtest_run', reason: 'value_unaddressable', line: 1 }],
@@ -56,6 +58,20 @@ fi
 if [ "$1" = "run" ]; then
 	echo "$*" >> "$(dirname "$0")/runs.log"
 	case "$*" in *FAIL*) exit 3 ;; esac
+	case " $* " in
+	*" --prepare "*)
+		inv=; eps=; prev=
+		for a in "$@"; do
+			if [ "$prev" = "--invocation" ]; then inv="$a"; fi
+			if [ "$prev" = "--endpoint" ]; then
+				eps="$eps\${eps:+,}{\\"name\\":\\"\${a%%=*}\\",\\"protocol\\":\\"dap\\",\\"address\\":\\"127.0.0.1:\${a#*=}\\",\\"dial\\":false,\\"source_map\\":[],\\"program\\":null}"
+			fi
+			prev="$a"
+		done
+		echo "fake heph: building" >&2
+		printf '{"addr":"%s","invocation":"%s","sandbox":"/sandbox/id-%s","endpoints":[%s]}\\n' "$2" "$inv" "$inv" "$eps"
+		;;
+	esac
 	exit 0
 fi
 if [ "$1" = "tool" ] && [ "$2" = "config-schema" ]; then

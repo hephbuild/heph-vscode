@@ -21,11 +21,19 @@ export interface At {
   symbol: string | null;
 }
 
-export interface DebugSpec {
-  // Open string: "delve", "debugpy", "v8-inspector", "gdbserver", "dap", …
+// A port the target serves (the endpoints spec: `endpoints = {name:
+// heph.core.endpoint(protocol, port)}` on an entrypoint). The extension acts
+// on `protocol`, a label it looks up in its own table (`attachPlan`), never
+// on `name`, which is only the key of `--endpoint <name>=P`.
+export interface Endpoint {
+  name: string;
+  // Open string: "delve", "v8-inspector", "bun-inspector", "gdb-remote",
+  // "debugpy", … heph never reads it.
   protocol: string;
-  // The param a click binds to the port it picked: `--param <port_param>=N`.
-  port_param: string;
+  // The default port, used when a run is given none.
+  port: number;
+  // The target dials the client instead of listening.
+  dial: boolean;
 }
 
 export interface TargetRef {
@@ -47,7 +55,8 @@ export interface Row {
   cwd: string;
   entrypoint: boolean;
   cached: boolean;
-  debug: DebugSpec | null;
+  // Sorted by name; empty when the target serves none.
+  endpoints: Endpoint[];
 }
 
 export interface Skipped {
@@ -62,10 +71,10 @@ export interface FileTargets {
 
 export const EMPTY: FileTargets = { rows: [], skipped: [] };
 
-// `heph run --param`'s name rule (`ParamName`). A port param that breaks it
-// would put something other than a param name on the command line.
-const PARAM_NAME = /^[a-z][a-z0-9_]{0,31}$/;
-// `debug.protocol`'s rule.
+// An endpoint name's rule (`EndpointName`). One that breaks it would put
+// something other than a name on the command line.
+const ENDPOINT_NAME = /^[a-z][a-z0-9_]{0,31}$/;
+// A protocol label's rule.
 const PROTOCOL = /^[a-z0-9-]{1,32}$/;
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -101,20 +110,39 @@ function parseAt(v: unknown): At | undefined {
   };
 }
 
-function parseDebug(v: unknown): DebugSpec | null | undefined {
+function isPort(v: unknown): v is number {
+  return Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 65535;
+}
+
+// `[]` when unset, `undefined` when malformed: a row whose endpoints cannot
+// be told apart, or given ports, is not one a click can run.
+function parseEndpoints(v: unknown): Endpoint[] | undefined {
   if (v === null || v === undefined) {
-    return null;
+    return [];
   }
-  if (
-    !isObject(v) ||
-    typeof v.protocol !== "string" ||
-    !PROTOCOL.test(v.protocol) ||
-    typeof v.port_param !== "string" ||
-    !PARAM_NAME.test(v.port_param)
-  ) {
+  if (!Array.isArray(v)) {
     return undefined;
   }
-  return { protocol: v.protocol, port_param: v.port_param };
+  const out: Endpoint[] = [];
+  for (const e of v) {
+    if (
+      !isObject(e) ||
+      typeof e.name !== "string" ||
+      !ENDPOINT_NAME.test(e.name) ||
+      typeof e.protocol !== "string" ||
+      !PROTOCOL.test(e.protocol) ||
+      !isPort(e.port) ||
+      (e.dial !== undefined && e.dial !== null && typeof e.dial !== "boolean")
+    ) {
+      return undefined;
+    }
+    out.push({ name: e.name, protocol: e.protocol, port: e.port, dial: e.dial === true });
+  }
+  out.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  if (out.some((e, i) => i > 0 && out[i - 1].name === e.name)) {
+    return undefined;
+  }
+  return out;
 }
 
 function parseTarget(v: unknown): TargetRef | null {
@@ -144,9 +172,15 @@ export function parseRow(v: unknown): Row | undefined {
   if (typeof v.cwd !== "string" || !path.isAbsolute(v.cwd)) {
     return undefined;
   }
+  // A row with `debug` comes from a heph built before endpoints replaced it
+  // (`--param <port_param>=N`): run as a plain row, its debugger would start
+  // and wait for an attach that never comes.
+  if (v.debug !== undefined && v.debug !== null) {
+    return undefined;
+  }
   const at = parseAt(v.at);
-  const debug = parseDebug(v.debug);
-  if (!at || debug === undefined) {
+  const endpoints = parseEndpoints(v.endpoints);
+  if (!at || !endpoints) {
     return undefined;
   }
   return {
@@ -159,7 +193,7 @@ export function parseRow(v: unknown): Row | undefined {
     cwd: v.cwd,
     entrypoint: v.entrypoint === true,
     cached: v.cached === true,
-    debug,
+    endpoints,
   };
 }
 
@@ -204,19 +238,107 @@ export function rowsAtLine(rows: Row[], line0: number): Row[] {
   });
 }
 
-// The argv a debug click runs: the row's, plus `--param <port_param>=<port>`
-// and nothing else. heph takes trailing args only after `--`, so the param
-// goes before one when the row has it.
-export function debugArgv(row: Row, port: number): string[] {
-  if (!row.debug) {
-    return row.argv.slice();
+// The endpoints a Debug click can attach to: a label in the extension's
+// table, served by the target (a `dial` endpoint would need the client to
+// listen, which no label in the table does).
+export function debuggable(row: Row): Endpoint[] {
+  return row.endpoints.filter((e) => !e.dial && attachPlan(e.protocol, e.port) !== undefined);
+}
+
+// A row whose click debugs: it has an endpoint the extension can attach to.
+// Any other row (no endpoints, or only labels the extension does not know)
+// runs its argv as is, on the endpoints' default ports.
+export function isDebugRow(row: Row): boolean {
+  return debuggable(row).length > 0;
+}
+
+// The argv a debug click runs: the row's, plus `--endpoint <name>=<port>` for
+// every endpoint (so two runs never share a default port), `--invocation
+// <id>`, and, for the prepare step, `--prepare --json`. Nothing else is added
+// (the endpoints spec, EP8). heph takes trailing args only after `--`, so the
+// flags go before one when the row has it.
+export function endpointArgv(row: Row, ports: Record<string, number>, invocation: string, prepare: boolean): string[] {
+  const flags: string[] = [];
+  for (const e of row.endpoints) {
+    flags.push("--endpoint", `${e.name}=${ports[e.name] ?? e.port}`);
   }
-  const param = ["--param", `${row.debug.port_param}=${port}`];
+  flags.push("--invocation", invocation);
+  if (prepare) {
+    flags.push("--prepare", "--json");
+  }
   const dashes = row.argv.indexOf("--");
   if (dashes < 0) {
-    return [...row.argv, ...param];
+    return [...row.argv, ...flags];
   }
-  return [...row.argv.slice(0, dashes), ...param, ...row.argv.slice(dashes)];
+  return [...row.argv.slice(0, dashes), ...flags, ...row.argv.slice(dashes)];
+}
+
+// `--invocation`'s rule: `[a-z0-9_-]{1,64}`, lowercase.
+export const INVOCATION_ID = /^[a-z0-9_-]{1,64}$/;
+
+// One entry of `source_map`: paths the debuggee reports under `from` are the
+// workspace's under `to`. `relative` maps the workspace-relative paths a
+// compiled output names (`from` is ""); `invocation` maps the invocation
+// sandbox an interpreter runs in.
+export interface SourceMapEntry {
+  origin: string;
+  from: string;
+  to: string;
+}
+
+export interface PreparedEndpoint {
+  name: string;
+  protocol: string;
+  // `127.0.0.1:P`.
+  address: string;
+  dial: boolean;
+  source_map: SourceMapEntry[];
+  // The staged path of the endpoint's `program` dep, when it names one.
+  program: string | null;
+}
+
+// `heph run <argv> --invocation <id> --prepare --json`'s record
+// (`PrepareEntry`): what a client needs to attach, known before the run.
+export interface Prepared {
+  addr: string;
+  invocation: string;
+  sandbox: string;
+  endpoints: PreparedEndpoint[];
+}
+
+export function parsePrepared(v: unknown): Prepared | undefined {
+  if (
+    !isObject(v) ||
+    typeof v.addr !== "string" ||
+    typeof v.invocation !== "string" ||
+    typeof v.sandbox !== "string" ||
+    !Array.isArray(v.endpoints)
+  ) {
+    return undefined;
+  }
+  const endpoints: PreparedEndpoint[] = [];
+  for (const e of v.endpoints) {
+    if (!isObject(e) || typeof e.name !== "string" || typeof e.protocol !== "string" || typeof e.address !== "string") {
+      return undefined;
+    }
+    const source_map: SourceMapEntry[] = [];
+    if (Array.isArray(e.source_map)) {
+      for (const m of e.source_map) {
+        if (isObject(m) && typeof m.origin === "string" && typeof m.from === "string" && typeof m.to === "string") {
+          source_map.push({ origin: m.origin, from: m.from, to: m.to });
+        }
+      }
+    }
+    endpoints.push({
+      name: e.name,
+      protocol: e.protocol,
+      address: e.address,
+      dial: e.dial === true,
+      source_map,
+      program: typeof e.program === "string" && e.program ? e.program : null,
+    });
+  }
+  return { addr: v.addr, invocation: v.invocation, sandbox: v.sandbox, endpoints };
 }
 
 // Identifies "the same button" across clicks.
@@ -227,7 +349,7 @@ export function runKey(row: Row): string {
 // The lens title: the row's doc title, with the extension's own run or debug
 // affordance in front.
 export function lensTitle(row: Row): string {
-  return `${row.debug ? "$(debug-alt)" : "$(play)"} ${row.title}`;
+  return `${isDebugRow(row) ? "$(debug-alt)" : "$(play)"} ${row.title}`;
 }
 
 // The argv as a shell line, for tooltips and pickers only (a click runs the
@@ -241,19 +363,21 @@ export function rowTooltip(row: Row): string {
   if (row.entrypoint && !row.cached) {
     lines.push("Runs in your environment, uncached.");
   }
-  if (row.debug) {
-    lines.push(`Debug: ${row.debug.protocol}, on a free port (--param ${row.debug.port_param}=…)`);
+  for (const e of row.endpoints) {
+    const how = e.dial ? "dials" : "listens on";
+    const attach = !e.dial && attachPlan(e.protocol, e.port) ? ", attached on a free port" : "";
+    lines.push(`Endpoint ${e.name} (${e.protocol}): ${how} 127.0.0.1:${e.port} by default${attach}`);
   }
   return lines.join("\n");
 }
 
-// The `debug` row that debugs what `row` runs: the one placed at the same
+// The debug row that debugs what `row` runs: the one placed at the same
 // line and symbol (for a file row, the first file-level debug row).
 export function debugCounterpart(rows: Row[], row: Row): Row | undefined {
-  if (row.debug) {
+  if (isDebugRow(row)) {
     return row;
   }
-  return rows.find((r) => r.debug && r.at.line === row.at.line && r.at.symbol === row.at.symbol);
+  return rows.find((r) => isDebugRow(r) && r.at.line === row.at.line && r.at.symbol === row.at.symbol);
 }
 
 // The Test Explorer's tree for one file, from its rows:
@@ -296,7 +420,7 @@ export function testTree(ft: FileTargets): TestNode[] {
   const out: TestNode[] = [];
   const groups = new Map<string, TestNode>();
   for (const row of ft.rows) {
-    if (row.debug) {
+    if (isDebugRow(row)) {
       continue;
     }
     const lines = rowLines(row);
@@ -340,43 +464,114 @@ export interface AttachPlan {
   config: { type: string; request: string; [key: string]: unknown };
   // The extension that contributes `config.type`, when one is needed.
   extension?: { id: string; name: string };
+  // How the client learns the server is up. `connect`: a TCP connection that
+  // closes at once, which the label's servers take (delve under
+  // `--accept-multiclient`, which the label requires). `listen`: the port's
+  // listening state, read without connecting, for a server that serves one
+  // session and would spend it on a probe (gdbserver, debugserver).
+  ready: "connect" | "listen";
 }
 
-// The attach configuration for a debug server listening on 127.0.0.1:port,
-// built from the protocol and the port alone: nothing from a BUILD file
-// reaches it verbatim. `undefined` for a protocol this extension does not
-// know (the protocol is an open string).
-export function attachPlan(protocol: string, port: number): AttachPlan | undefined {
+function sourceMapEntry(prep: PreparedEndpoint | undefined, origin: string): SourceMapEntry | undefined {
+  return prep?.source_map.find((m) => m.origin === origin);
+}
+
+// The prefix itself, with exactly one trailing slash, so `/repo` never
+// matches `/repo2`.
+function dir(p: string): string {
+  return p.replace(/\/+$/, "") + "/";
+}
+
+// lldb's command line takes a double-quoted word with `\` and `"` escaped.
+function lldbQuote(s: string): string {
+  return `"${s.replace(/[\\"]/g, (c) => `\\${c}`)}"`;
+}
+
+// The attach configuration for one label, on 127.0.0.1:port, with the paths
+// `--prepare` gave (`prep`) when there are any: source maps and the program.
+// Built from the label, the port and heph's paths alone; nothing from a BUILD
+// file reaches it verbatim. `undefined` for a label this extension does not
+// know (the label is an open string). The table mirrors the labels in heph's
+// `docs/ATTACH.md`.
+export function attachPlan(protocol: string, port: number, prep?: PreparedEndpoint): AttachPlan | undefined {
   const host = "127.0.0.1";
+  const relative = sourceMapEntry(prep, "relative");
+  const invocation = sourceMapEntry(prep, "invocation");
   switch (protocol) {
-    case "delve":
+    case "delve": {
+      // plugin-go compiles with `-trimpath=<sandbox ws>`, so the binary names
+      // files relative to the workspace. vscode-go's rules are local → remote,
+      // the first match wins, and remote → local reverses them.
+      const substitutePath: { from: string; to: string }[] = [];
+      if (relative) {
+        substitutePath.push({ from: dir(relative.to), to: relative.from });
+      }
+      if (invocation) {
+        substitutePath.push({ from: dir(invocation.to), to: dir(invocation.from) });
+      }
       return {
-        config: { type: "go", request: "attach", mode: "remote", host, port },
+        config: {
+          type: "go",
+          request: "attach",
+          mode: "remote",
+          host,
+          port,
+          ...(substitutePath.length ? { substitutePath } : {}),
+        },
         extension: { id: "golang.go", name: "Go" },
+        ready: "connect",
       };
+    }
     case "v8-inspector":
-      return { config: { type: "node", request: "attach", address: host, port } };
+      // Node and Deno, run in the invocation sandbox.
+      return {
+        config: {
+          type: "node",
+          request: "attach",
+          address: host,
+          port,
+          ...(invocation ? { localRoot: invocation.to, remoteRoot: invocation.from } : {}),
+        },
+        ready: "connect",
+      };
+    case "bun-inspector":
+      // The label fixes the WebSocket path to /heph.
+      return {
+        config: { type: "bun", request: "attach", url: `ws://${host}:${port}/heph` },
+        extension: { id: "oven.bun-vscode", name: "Bun" },
+        ready: "connect",
+      };
     case "debugpy":
       return {
-        config: { type: "debugpy", request: "attach", connect: { host, port } },
+        config: {
+          type: "debugpy",
+          request: "attach",
+          connect: { host, port },
+          ...(invocation ? { pathMappings: [{ localRoot: invocation.to, remoteRoot: invocation.from }] } : {}),
+        },
         extension: { id: "ms-python.debugpy", name: "Python Debugger" },
+        ready: "connect",
       };
-    case "gdbserver":
-      // CodeLLDB connects without a local binary; cppdbg needs `program`,
-      // which a row does not carry.
+    case "gdb-remote":
+      // gdbserver, or Apple's debugserver on macOS, through CodeLLDB. Its
+      // relative paths resolve against `relativePathBase`.
       return {
         config: {
           type: "lldb",
           request: "custom",
-          targetCreateCommands: [],
+          targetCreateCommands: prep?.program ? [`target create ${lldbQuote(prep.program)}`] : [],
           processCreateCommands: [`gdb-remote ${host}:${port}`],
+          ...(relative ? { relativePathBase: relative.to } : {}),
+          ...(invocation ? { sourceMap: { [invocation.from]: invocation.to } } : {}),
         },
         extension: { id: "vadimcn.vscode-lldb", name: "CodeLLDB" },
+        ready: "listen",
       };
     case "dap":
-      // Any DAP server: VS Code speaks to it directly (the `heph` debug
-      // type's adapter factory connects to the port).
-      return { config: { type: "heph", request: "attach", hephAdapter: { port } } };
+      // Any DAP server over TCP: VS Code speaks to it directly (the `heph`
+      // debug type's adapter factory connects to the port). Not in heph's
+      // label table yet.
+      return { config: { type: "heph", request: "attach", hephAdapter: { port } }, ready: "connect" };
     default:
       return undefined;
   }

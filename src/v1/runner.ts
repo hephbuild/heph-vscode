@@ -1,7 +1,20 @@
 import * as vscode from "vscode";
+import { spawn } from "child_process";
 import { randomUUID } from "crypto";
-import net = require("net");
-import { Row, attachPlan, commandLine, debugArgv, parseRow, runKey } from "./rows";
+import {
+  Endpoint,
+  Prepared,
+  Row,
+  attachPlan,
+  commandLine,
+  debuggable,
+  endpointArgv,
+  isDebugRow,
+  parsePrepared,
+  parseRow,
+  runKey,
+} from "./rows";
+import { canTellListening, freePorts, waitUntilReady } from "./ports";
 
 // Runs what a button says (`heph.run`), by the rules its row comes with:
 //
@@ -9,11 +22,19 @@ import { Row, attachPlan, commandLine, debugArgv, parseRow, runKey } from "./row
 //   terminal (a VS Code task) the user can stop. argv[0] is the heph that
 //   answered; no environment is set and no argv is added, with one
 //   exception:
-// - Debug (a row with `debug`): pick a free port N, run the argv with
-//   `--param <port_param>=N`, wait until 127.0.0.1:N accepts a connection
-//   (no timeout: heph may build first; the wait ends when the run exits),
-//   then attach with the configuration for `debug.protocol`. Ending the
-//   debug session stops the run, and the run exiting ends the session.
+// - Debug (a row with an endpoint whose protocol label the extension knows;
+//   the endpoints spec's client steps):
+//   1. a free port for every endpoint and a fresh invocation ID;
+//   2. the prepare step, `<argv> --endpoint <name>=P… --invocation ID
+//      --prepare --json`, in the background with its progress in a
+//      notification: it builds everything, so failures show before any debug
+//      session, and says where the sandbox and the program will be;
+//   3. the same argv without `--prepare --json`, in the terminal; a cache
+//      hit, so the target starts at once;
+//   4. wait for the debug server the way its label allows (no timeout; the
+//      wait ends when the run exits), then attach with the label's
+//      configuration, filled from step 2. Ending the debug session stops the
+//      run, and the run exiting ends the session.
 //
 // It never signals anything it did not start.
 
@@ -76,7 +97,7 @@ export class RowRunner implements vscode.Disposable, vscode.DebugAdapterDescript
     await this.state.update(LAST_KEY, row);
     void vscode.commands.executeCommand("setContext", HAS_LAST_CONTEXT, true);
 
-    const running = row.debug ? await this.debug(row) : await this.startTask(row, row.argv);
+    const running = isDebugRow(row) ? await this.debug(row) : await this.startTask(row, row.argv);
     if (!running) {
       return undefined;
     }
@@ -138,32 +159,60 @@ export class RowRunner implements vscode.Disposable, vscode.DebugAdapterDescript
     return { done, stop: () => execution.terminate() };
   }
 
+  // The endpoint a Debug click attaches to: the row's one, or the user's
+  // pick when it serves several.
+  private async pickEndpoint(row: Row): Promise<Endpoint | undefined> {
+    const candidates = debuggable(row);
+    if (candidates.length <= 1) {
+      return candidates[0];
+    }
+    const picked = await vscode.window.showQuickPick(
+      candidates.map((e) => ({ label: e.name, description: e.protocol, endpoint: e })),
+      { placeHolder: `heph: ${row.title}: which endpoint to attach to?` }
+    );
+    return picked?.endpoint;
+  }
+
   private async debug(row: Row): Promise<Running | undefined> {
-    const protocol = row.debug!.protocol;
-    // Checked before anything runs: no point building for a debugger that
-    // cannot attach.
-    const probe = attachPlan(protocol, 0);
-    if (!probe) {
-      void vscode.window.showErrorMessage(
-        `heph: ${row.title} (${row.addr}) uses debug protocol "${protocol}", which this version of the extension cannot attach to. ` +
-          `Run it with \`heph run --param ${row.debug!.port_param}=<port> ${row.addr}\` and attach yourself.`
-      );
+    const endpoint = await this.pickEndpoint(row);
+    if (!endpoint) {
       return undefined;
     }
-    if (probe.extension && !vscode.extensions.getExtension(probe.extension.id)) {
+    // Checked before anything runs: no point building for a debugger that
+    // cannot attach.
+    const plan = attachPlan(endpoint.protocol, endpoint.port)!;
+    if (plan.extension && !vscode.extensions.getExtension(plan.extension.id)) {
       const install = "Install";
       const choice = await vscode.window.showErrorMessage(
-        `heph: debugging ${protocol} needs the ${probe.extension.name} extension (${probe.extension.id}).`,
+        `heph: debugging ${endpoint.protocol} needs the ${plan.extension.name} extension (${plan.extension.id}).`,
         install
       );
       if (choice === install) {
-        await vscode.commands.executeCommand("workbench.extensions.installExtension", probe.extension.id);
+        await vscode.commands.executeCommand("workbench.extensions.installExtension", plan.extension.id);
       }
       return undefined;
     }
+    if (plan.ready === "listen" && !canTellListening()) {
+      void vscode.window.showErrorMessage(
+        `heph: a ${endpoint.protocol} server serves one session, so the extension waits for it without connecting, ` +
+          `which it cannot do on ${process.platform}. Run \`${commandLine(row.argv)}\` and attach yourself.`
+      );
+      return undefined;
+    }
 
-    const port = await freePort();
-    const run = await this.startTask(row, debugArgv(row, port));
+    const picked = await freePorts(row.endpoints.length);
+    const ports: Record<string, number> = {};
+    row.endpoints.forEach((e, i) => (ports[e.name] = picked[i]));
+    const port = ports[endpoint.name];
+    const invocation = newInvocationId();
+
+    const prepared = await this.prepare(row, endpointArgv(row, ports, invocation, true));
+    if (!prepared) {
+      return undefined;
+    }
+    const prep = prepared.endpoints.find((e) => e.name === endpoint.name);
+
+    const run = await this.startTask(row, endpointArgv(row, ports, invocation, false));
     let exited = false;
     let session: vscode.DebugSession | undefined;
     void run.done.then(() => {
@@ -174,18 +223,18 @@ export class RowRunner implements vscode.Disposable, vscode.DebugAdapterDescript
     });
 
     void (async () => {
-      const listening = await vscode.window.withProgress(
+      const ready = await vscode.window.withProgress(
         {
           location: vscode.ProgressLocation.Notification,
-          title: `heph: ${row.title}: waiting for the debug server on 127.0.0.1:${port}`,
+          title: `heph: ${row.title}: waiting for the ${endpoint.protocol} server on 127.0.0.1:${port}`,
           cancellable: true,
         },
-        (_progress, token) => waitForPort(port, run.done, token)
+        (_progress, token) => waitUntilReady(port, plan.ready, run.done, token)
       );
-      if (!listening) {
+      if (!ready) {
         if (exited) {
           void vscode.window.showWarningMessage(
-            `heph: ${row.title} exited before its debug server listened on 127.0.0.1:${port}; see its terminal.`
+            `heph: ${row.title} exited before its ${endpoint.protocol} server listened on 127.0.0.1:${port}; see its terminal.`
           );
         } else {
           run.stop();
@@ -193,7 +242,8 @@ export class RowRunner implements vscode.Disposable, vscode.DebugAdapterDescript
         return;
       }
       const runId = randomUUID();
-      const config = { ...attachPlan(protocol, port)!.config, name: `heph: ${row.title}`, hephRunId: runId };
+      const config = { ...attachPlan(endpoint.protocol, port, prep)!.config, name: `heph: ${row.title}`, hephRunId: runId };
+      this.output.appendLine(`heph: ${row.title}: attaching with ${JSON.stringify(config)}`);
       const subs = [
         vscode.debug.onDidStartDebugSession((s) => {
           if (s.configuration.hephRunId === runId) {
@@ -219,6 +269,68 @@ export class RowRunner implements vscode.Disposable, vscode.DebugAdapterDescript
     return run;
   }
 
+  // The prepare step: builds what the run needs, in the background, and
+  // answers the `PrepareEntry` record; `undefined` when it failed (said to
+  // the user, with the log) or was cancelled. Its progress (heph's stderr)
+  // goes to the log, and its last line to the notification.
+  private prepare(row: Row, argv: string[]): Promise<Prepared | undefined> {
+    this.output.appendLine(`heph: ${row.title}: (cd ${row.cwd} && ${commandLine(argv)})`);
+    const fail = (message: string) => {
+      const show = "Show Log";
+      void vscode.window.showErrorMessage(message, show).then((c) => c === show && this.output.show(true));
+    };
+    return Promise.resolve(
+      vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: `heph: ${row.title}: building`, cancellable: true },
+        (progress, token) =>
+          new Promise<Prepared | undefined>((resolve) => {
+            const proc = spawn(argv[0], argv.slice(1), { cwd: row.cwd, stdio: ["ignore", "pipe", "pipe"] });
+            let stdout = "";
+            let partial = "";
+            proc.stdout.setEncoding("utf8").on("data", (d: string) => (stdout += d));
+            proc.stderr.setEncoding("utf8").on("data", (d: string) => {
+              this.output.append(d);
+              const lines = (partial + d).split(/\r\n|\r|\n/);
+              partial = lines.pop() ?? "";
+              const last = lines.map(stripAnsi).filter((l) => l.trim()).pop();
+              if (last) {
+                progress.report({ message: last.trim().slice(0, 120) });
+              }
+            });
+            const sub = token.onCancellationRequested(() => proc.kill("SIGINT"));
+            proc.on("error", (err) => {
+              sub.dispose();
+              fail(`heph: ${row.title}: could not start heph: ${err.message}`);
+              resolve(undefined);
+            });
+            proc.on("close", (code, signal) => {
+              sub.dispose();
+              if (token.isCancellationRequested) {
+                resolve(undefined);
+                return;
+              }
+              if (code !== 0) {
+                fail(`heph: ${row.title}: the build before debugging failed (${code !== null ? `exit ${code}` : signal}).`);
+                resolve(undefined);
+                return;
+              }
+              let prepared: Prepared | undefined;
+              try {
+                prepared = parsePrepared(JSON.parse(stdout));
+              } catch {
+                prepared = undefined;
+              }
+              if (!prepared) {
+                this.output.appendLine(`heph: unexpected --prepare output: ${stdout}`);
+                fail(`heph: ${row.title}: heph's \`--prepare --json\` output is not what this extension reads. Is heph older than endpoints?`);
+              }
+              resolve(prepared);
+            });
+          })
+      )
+    );
+  }
+
   // The `heph` debug type: a DAP server on a port (`debug.protocol: dap`).
   createDebugAdapterDescriptor(session: vscode.DebugSession): vscode.ProviderResult<vscode.DebugAdapterDescriptor> {
     const adapter = session.configuration.hephAdapter as { port?: number } | undefined;
@@ -238,46 +350,12 @@ export class RowRunner implements vscode.Disposable, vscode.DebugAdapterDescript
   }
 }
 
-export function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.unref();
-    srv.on("error", reject);
-    srv.listen(0, "127.0.0.1", () => {
-      const addr = srv.address();
-      const port = typeof addr === "object" && addr ? addr.port : 0;
-      srv.close(() => (port ? resolve(port) : reject(new Error("no free port"))));
-    });
-  });
+// A fresh `--invocation` ID: `[a-z0-9_-]{1,64}`, lowercase.
+export function newInvocationId(): string {
+  return `vsc-${randomUUID().replace(/-/g, "").slice(0, 16)}`;
 }
 
-function canConnect(port: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    const socket = net.connect({ port, host: "127.0.0.1" });
-    const finish = (ok: boolean) => {
-      socket.destroy();
-      resolve(ok);
-    };
-    socket.setTimeout(1000, () => finish(false));
-    socket.once("connect", () => finish(true));
-    socket.once("error", () => finish(false));
-  });
-}
-
-// Until the port accepts a connection (true), or the run ends or the user
-// cancels (false). No overall timeout: heph may be building the closure.
-export async function waitForPort(
-  port: number,
-  ended: Promise<unknown>,
-  token: vscode.CancellationToken
-): Promise<boolean> {
-  let over = false;
-  void ended.then(() => (over = true));
-  while (!over && !token.isCancellationRequested) {
-    if (await canConnect(port)) {
-      return !over;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 250));
-  }
-  return false;
+function stripAnsi(s: string): string {
+  // eslint-disable-next-line no-control-regex
+  return s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
 }
