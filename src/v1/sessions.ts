@@ -70,6 +70,14 @@ export function parseSessions(v: unknown): SessionRow[] | undefined {
   );
 }
 
+// The view's order: live sessions first, then ended ones, newest first in
+// each. heph sends rows sorted by id, oldest first; an id leads with its start
+// time in fixed-width base32, so ids compare by start.
+export function orderSessions(rows: SessionRow[]): SessionRow[] {
+  const newest = (a: SessionRow, b: SessionRow) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
+  return [...rows].sort((a, b) => Number(isLive(b)) - Number(isLive(a)) || newest(a, b));
+}
+
 export function sessionLabel(s: SessionRow): string {
   const [first, ...rest] = s.argv;
   return [first ? path.basename(first) : "heph", ...rest].join(" ");
@@ -172,7 +180,7 @@ export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode
     }
     this.polling = true;
     try {
-      this.rows = await this.fetch();
+      this.rows = orderSessions(await this.fetch());
       this.lastError = undefined;
       this.view.message = undefined;
     } catch (err) {
