@@ -4,9 +4,12 @@ import * as path from 'path';
 
 import { downloadAndUnzipVSCode, runTests, runVSCodeCommand } from '@vscode/test-electron';
 
-// A stand-in for heph1 that only knows `tool config-schema`. Anything else
+// A stand-in for heph1 that knows `tool config-schema`, `inspect file --json`
+// (rows for pay/pay_test.go, none elsewhere) and `run` (logs its argv to
+// runs.log beside itself; exits 3 when an argument says FAIL). Anything else
 // (e.g. the language server's `tool build-lsp`) fails, which the extension
-// reports and otherwise ignores.
+// reports and otherwise ignores: rows then come from `inspect file`, and no
+// lens is served.
 const FAKE_SCHEMA = {
 	$schema: 'https://json-schema.org/draft/2020-12/schema',
 	type: 'object',
@@ -17,7 +20,44 @@ const FAKE_SCHEMA = {
 	},
 };
 
+// `heph inspect file pay/pay_test.go --json` in the attached targets spec's
+// shape (O19): a cached file row, two symbol rows and a debug row on TestA.
+// Written to fake-targets.json, which the suite reads too.
+function fakeTargets(bin: string, root: string) {
+	const row = (addr: string, title: string, at: object, extra: object = {}) => ({
+		addr, target: null, title, doc: '', at,
+		argv: [bin, 'run', addr], cwd: root, entrypoint: true, cached: false, debug: null, ...extra,
+	});
+	const sym = (line: number, end: number, symbol: string) => ({ kind: 'symbol', line, end_line: end, symbol });
+	return {
+		file: 'pay/pay_test.go',
+		line: null,
+		rows: [
+			row('//pay:test', 'Test package', { kind: 'file', line: null, end_line: null, symbol: null },
+				{ argv: [bin, 'run', '--force', '//pay:test'], entrypoint: false, cached: true }),
+			row('//pay:test_run@test=TestA', 'Run test', sym(3, 6, 'TestA')),
+			row('//pay:test_debug@test=TestA', 'Debug test', sym(3, 6, 'TestA'), { debug: { protocol: 'dap', port_param: 'port' } }),
+			row('//pay:test_run@test=TestFAIL', 'Run test', sym(7, 9, 'TestFAIL')),
+		],
+		skipped: [{ addr: '//pay:xtest_run', reason: 'value_unaddressable', line: 1 }],
+	};
+}
+
 const FAKE_HEPH = `#!/bin/sh
+if [ "$1" = "inspect" ] && [ "$2" = "file" ]; then
+	case "$3" in
+	*pay/pay_test.go)
+		cat "$(dirname "$0")/fake-targets.json"
+		;;
+	*) echo '{"rows":[],"skipped":[]}' ;;
+	esac
+	exit 0
+fi
+if [ "$1" = "run" ]; then
+	echo "$*" >> "$(dirname "$0")/runs.log"
+	case "$*" in *FAIL*) exit 3 ;; esac
+	exit 0
+fi
 if [ "$1" = "tool" ] && [ "$2" = "config-schema" ]; then
 	cat <<'EOF'
 ${JSON.stringify(FAKE_SCHEMA, null, 2)}
@@ -42,6 +82,7 @@ function makeWorkspace(): { dir: string; expectedKeys: string[]; fakeBin?: strin
 	if (!bin) {
 		bin = fakeBin = path.join(dir, 'fake-heph');
 		fs.writeFileSync(bin, FAKE_HEPH, { mode: 0o755 });
+		fs.writeFileSync(path.join(dir, 'fake-targets.json'), JSON.stringify(fakeTargets(bin, dir)));
 		expectedKeys = ['version', 'hephFixtureKey'];
 	}
 
@@ -50,6 +91,11 @@ function makeWorkspace(): { dir: string; expectedKeys: string[]; fakeBin?: strin
 	// several. The fake cannot serve the language server, so it gets neither.
 	if (fakeBin) {
 		fs.writeFileSync(path.join(dir, '.hephconfig'), '');
+		fs.mkdirSync(path.join(dir, 'pay'));
+		fs.writeFileSync(
+			path.join(dir, 'pay', 'pay_test.go'),
+			['package pay', '', 'func TestA(t *testing.T) {', '}', '', '', 'func TestFAIL(t *testing.T) {', '}', ''].join('\n')
+		);
 	} else {
 		fs.writeFileSync(path.join(dir, '.hephconfig'), 'plugins:\n  - builtin: buildfile\n  - builtin: exec\n');
 		fs.mkdirSync(path.join(dir, 'app'));
@@ -66,6 +112,40 @@ function makeWorkspace(): { dir: string; expectedKeys: string[]; fakeBin?: strin
 				'',
 			].join('\n')
 		);
+	}
+	// A real heph with attached targets (the O19 spec: `doc`, `params`,
+	// `attach`) also gets `act/`: a file row for `act/x.sh` and a `Run test`
+	// family bound per `t_<name>()` function. A package of its own, so an
+	// older heph that refuses those keywords still evaluates `app/`.
+	if (!fakeBin) {
+		fs.mkdirSync(path.join(dir, 'act'));
+		fs.writeFileSync(
+			path.join(dir, 'act', 'BUILD'),
+			[
+				'target(',
+				'    name = "t",',
+				'    driver = "exec",',
+				'    entrypoint = True,',
+				'    args = True,',
+				'    doc = "Test file",',
+				'    run = ["sh", "-c", "echo file"],',
+				'    attach = ["*.sh"],',
+				')',
+				'',
+				'target(',
+				'    name = "t_run",',
+				'    driver = "exec",',
+				'    entrypoint = True,',
+				'    args = True,',
+				'    doc = "Run test",',
+				'    params = {"test": heph.core.param()},',
+				'    run = ["sh", "-c", "echo test: ${param:test}"],',
+				'    attach = [heph.core.attach(["*.sh"], pattern = r"^t_([a-z]+)\\(\\)", bind = {"test": "{symbol}"})],',
+				')',
+				'',
+			].join('\n')
+		);
+		fs.writeFileSync(path.join(dir, 'act', 'x.sh'), ['# tests', 't_alpha() {', '}', 't_beta() {', '}', ''].join('\n'));
 	}
 	fs.writeFileSync(path.join(dir, 'ci.hephconfig'), '');
 	fs.mkdirSync(path.join(dir, '.vscode'));

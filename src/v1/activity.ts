@@ -13,6 +13,9 @@ import * as vscode from "vscode";
 export const TOGGLE_COMMAND = "heph.v1.autoFetch.toggle";
 
 const PAUSED_KEY = "heph.v1.autoFetchPaused";
+// Context key: the editor title's run/debug buttons show on every file while
+// paused, since no rows say which files have actions.
+export const PAUSED_CONTEXT = "heph.v1.autoFetch.paused";
 
 interface InFlight {
   label: string;
@@ -42,6 +45,7 @@ export class HephActivity implements vscode.Disposable {
     this.item.command = TOGGLE_COMMAND;
     this.render();
     this.item.show();
+    void vscode.commands.executeCommand("setContext", PAUSED_CONTEXT, this.paused_);
   }
 
   get paused(): boolean {
@@ -54,6 +58,7 @@ export class HephActivity implements vscode.Disposable {
     }
     this.paused_ = paused;
     await this.state.update(PAUSED_KEY, paused);
+    void vscode.commands.executeCommand("setContext", PAUSED_CONTEXT, paused);
     if (paused) {
       for (const f of this.inflight) {
         if (f.auto) {
