@@ -259,6 +259,10 @@ suite('v1 rows (heph/fileTargets)', () => {
 			ready: 'connect',
 		});
 		assert.strictEqual(attachPlan('v8-inspector', 1)!.config.type, 'node');
+		assert.deepStrictEqual(attachPlan('chrome-devtools', 2), {
+			config: { type: 'chrome', request: 'attach', address: '127.0.0.1', port: 2 },
+			ready: 'connect',
+		});
 		assert.strictEqual(attachPlan('bun-inspector', 3)!.config.url, 'ws://127.0.0.1:3/heph');
 		assert.deepStrictEqual(attachPlan('debugpy', 5)!.config.connect, { host: '127.0.0.1', port: 5 });
 		assert.deepStrictEqual(attachPlan('gdb-remote', 7)!.config.processCreateCommands, ['gdb-remote 127.0.0.1:7']);
@@ -280,6 +284,10 @@ suite('v1 rows (heph/fileTargets)', () => {
 		]);
 		const node = attachPlan('v8-inspector', 7, prep('v8-inspector'))!.config;
 		assert.deepStrictEqual([node.localRoot, node.remoteRoot], [CWD, sb]);
+		assert.deepStrictEqual(attachPlan('chrome-devtools', 7, prep('chrome-devtools'))!.config.pathMapping, {
+			[`${sb}/`]: `${CWD}/`,
+			[`/@fs${sb}/`]: `${CWD}/`,
+		});
 		assert.deepStrictEqual(attachPlan('debugpy', 7, prep('debugpy'))!.config.pathMappings, [{ localRoot: CWD, remoteRoot: sb }]);
 		const lldb = attachPlan('gdb-remote', 7, prep('gdb-remote', `${sb}/parser/test "bin"`))!.config;
 		assert.deepStrictEqual(lldb.targetCreateCommands, [`target create "${sb}/parser/test \\"bin\\""`]);

@@ -27,8 +27,8 @@ export interface At {
 // on `name`, which is only the key of `--endpoint <name>=P`.
 export interface Endpoint {
   name: string;
-  // Open string: "delve", "v8-inspector", "bun-inspector", "gdb-remote",
-  // "debugpy", … heph never reads it.
+  // Open string: "delve", "v8-inspector", "chrome-devtools",
+  // "bun-inspector", "gdb-remote", "debugpy", … heph never reads it.
   protocol: string;
   // The default port, used when a run is given none.
   port: number;
@@ -531,6 +531,28 @@ export function attachPlan(protocol: string, port: number, prep?: PreparedEndpoi
           address: host,
           port,
           ...(invocation ? { localRoot: invocation.to, remoteRoot: invocation.from } : {}),
+        },
+        ready: "connect",
+      };
+    case "chrome-devtools":
+      // A browser's remote debugging port (vitest's browser mode). js-debug's
+      // `pathMapping` maps what the browser loads to local folders: the
+      // sandbox's absolute paths, and vite's `/@fs/<absolute path>` URLs for
+      // the same files.
+      return {
+        config: {
+          type: "chrome",
+          request: "attach",
+          address: host,
+          port,
+          ...(invocation
+            ? {
+                pathMapping: {
+                  [dir(invocation.from)]: dir(invocation.to),
+                  [`/@fs${dir(invocation.from)}`]: dir(invocation.to),
+                },
+              }
+            : {}),
         },
         ready: "connect",
       };
