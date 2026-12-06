@@ -358,6 +358,16 @@ export function commandLine(argv: string[]): string {
   return argv.map((a) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.split("'").join(`'\\''`)}'`)).join(" ");
 }
 
+// The process a run's terminal starts: a POSIX shell that prints which row
+// runs and the command, then execs `argv` unchanged (the same process, so the
+// same exit code and the same signals). The terminal runs share is cleared
+// before each run, and VS Code's own echo of the command goes with it, so the
+// run prints its header itself.
+export function withHeader(row: Row, argv: string[]): string[] {
+  const header = `\x1b[1m▶ ${row.title}\x1b[22m  ${row.addr}\n\x1b[2m$ ${commandLine(argv)}\x1b[22m\n`;
+  return ["/bin/sh", "-c", 'printf "%s\\n" "$1"; shift; exec "$@"', "heph", header, ...argv];
+}
+
 export function rowTooltip(row: Row): string {
   const lines = [row.addr, commandLine(row.argv)];
   if (row.entrypoint && !row.cached) {

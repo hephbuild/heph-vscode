@@ -52,6 +52,21 @@ suite('v1 heph.run and the Test Explorer (fake heph)', function () {
 		]);
 	});
 
+	test('a reused run terminal shows which row runs, the clear before it notwithstanding', async function () {
+		if (process.platform === 'win32') {
+			this.skip();
+		}
+		await run(rows[1]);
+		assert.strictEqual(await run(rows[0]), 0);
+		await vscode.commands.executeCommand('workbench.action.terminal.focus');
+		await vscode.commands.executeCommand('workbench.action.terminal.selectAll');
+		await vscode.commands.executeCommand('workbench.action.terminal.copySelection');
+		const text = await vscode.env.clipboard.readText();
+		assert.ok(text.includes(`▶ ${rows[0].title}  ${rows[0].addr}`), text);
+		assert.ok(text.includes(`$ ${fakeBin} run --force //pay:test`), text);
+		assert.ok(!text.includes(rows[1].addr), 'the previous run was cleared');
+	});
+
 	test('a debug row: the prepare step, then the same ports and invocation in the run; a run that never listens is retried, then ends', async () => {
 		fs.rmSync(log(), { force: true });
 		assert.strictEqual(await run(rows[2]), 0);

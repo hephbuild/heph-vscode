@@ -15,13 +15,15 @@ import {
   parsePrepared,
   parseRow,
   runKey,
+  withHeader,
 } from "./rows";
 import { canTellListening, freePorts, waitUntilReady } from "./ports";
 
 // Runs what a button says (`heph.run`), by the rules its row comes with:
 //
 // - The row's `argv` is run as given, from the row's `cwd`, in a visible
-//   terminal (a VS Code task) the user can stop. argv[0] is the heph that
+//   terminal (a VS Code task) the user can stop, under a header saying which
+//   row runs (printed by a shell that then execs the argv). argv[0] is the heph that
 //   answered; no environment is set and no argv is added, with one
 //   exception:
 // - Debug (a row with an endpoint whose protocol label the extension knows;
@@ -177,12 +179,14 @@ export class RowRunner implements vscode.Disposable, vscode.DebugAdapterDescript
     const runId = randomUUID();
     const definition = { type: TASK_TYPE, addr: row.addr, runId };
     const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(row.cwd));
+    const headed = process.platform !== "win32";
+    const exec = headed ? withHeader(row, argv) : argv;
     const task = new vscode.Task(
       definition,
       folder ?? vscode.TaskScope.Workspace,
       `${row.title} · ${row.addr}`,
       "heph",
-      new vscode.ProcessExecution(argv[0], argv.slice(1), { cwd: row.cwd }),
+      new vscode.ProcessExecution(exec[0], exec.slice(1), { cwd: row.cwd }),
       []
     );
     task.presentationOptions = {
@@ -190,7 +194,9 @@ export class RowRunner implements vscode.Disposable, vscode.DebugAdapterDescript
       panel: vscode.TaskPanelKind.Shared,
       clear: true,
       focus: false,
-      echo: true,
+      // VS Code's echo is wiped by the clear on a reused terminal; the
+      // header replaces it where there is a /bin/sh.
+      echo: !headed,
     };
 
     const ours = (e: { execution: vscode.TaskExecution }) => e.execution.task.definition.runId === runId;

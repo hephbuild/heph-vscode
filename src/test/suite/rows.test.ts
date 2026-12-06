@@ -1,4 +1,5 @@
 import * as assert from 'assert';
+import { spawnSync } from 'child_process';
 
 import {
 	attachPlan,
@@ -12,6 +13,7 @@ import {
 	parseRow,
 	rowsAtLine,
 	testTree,
+	withHeader,
 } from '../../v1/rows';
 import { procNetListens } from '../../v1/ports';
 import { activateDebugger, notActiveMessage } from '../../v1/runner';
@@ -325,5 +327,23 @@ suite('v1 debugger extensions', () => {
 		// The test profile always has the YAML extension.
 		assert.strictEqual(await activateDebugger({ id: 'redhat.vscode-yaml', name: 'YAML' }), undefined);
 		assert.match((await activateDebugger({ id: 'nobody.nothing', name: 'Nothing' }))!, /not installed/);
+	});
+});
+
+suite('v1 run header', () => {
+	test('the header names the row and the command, then the argv runs unchanged with its exit code', function () {
+		if (process.platform === 'win32') {
+			this.skip();
+		}
+		const row = { title: 'Run test', addr: '//pay:t@test=A' } as Parameters<typeof withHeader>[0];
+		const argv = ['/bin/sh', '-c', 'printf "<%s>" "$@"; exit 3', 'sh', "it's", '$HOME', 'a b', ''];
+		const [cmd, ...args] = withHeader(row, argv);
+		const r = spawnSync(cmd, args, { encoding: 'utf8' });
+		assert.strictEqual(r.status, 3);
+		assert.strictEqual(
+			r.stdout,
+			`\x1b[1m▶ Run test\x1b[22m  //pay:t@test=A\n\x1b[2m$ /bin/sh -c 'printf "<%s>" "$@"; exit 3' sh 'it'\\''s' '$HOME' 'a b' ''\x1b[22m\n\n` +
+				"<it's><$HOME><a b><>"
+		);
 	});
 });
