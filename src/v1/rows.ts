@@ -459,11 +459,18 @@ export function testTree(ft: FileTargets): TestNode[] {
   return uniqueIds(out);
 }
 
+export interface DebuggerExtension {
+  id: string;
+  name: string;
+  output?: string;
+}
+
 export interface AttachPlan {
   // The debug configuration, without `name`.
   config: { type: string; request: string; [key: string]: unknown };
-  // The extension that contributes `config.type`, when one is needed.
-  extension?: { id: string; name: string };
+  // The extension that contributes `config.type`, when one is needed, and the
+  // Output channel it logs to when that is not its name.
+  extension?: DebuggerExtension;
   // How the client learns the server is up. `connect`: a TCP connection that
   // closes at once, which the label's servers take (delve under
   // `--accept-multiclient`, which the label requires). `listen`: the port's
@@ -586,7 +593,7 @@ export function attachPlan(protocol: string, port: number, prep?: PreparedEndpoi
           ...(relative ? { relativePathBase: relative.to } : {}),
           ...(invocation ? { sourceMap: { [invocation.from]: invocation.to } } : {}),
         },
-        extension: { id: "vadimcn.vscode-lldb", name: "CodeLLDB" },
+        extension: { id: "vadimcn.vscode-lldb", name: "CodeLLDB", output: "LLDB" },
         ready: "listen",
       };
     case "dap":

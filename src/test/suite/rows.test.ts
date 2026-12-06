@@ -14,6 +14,7 @@ import {
 	testTree,
 } from '../../v1/rows';
 import { procNetListens } from '../../v1/ports';
+import { activateDebugger, notActiveMessage } from '../../v1/runner';
 
 // Example 6 of the attached targets spec (O19), `heph inspect file
 // go/payments/refund_test.go --json` (lines 1-based), with the rows the spec
@@ -305,5 +306,24 @@ suite('v1 rows (heph/fileTargets)', () => {
 		assert.ok(!procNetListens(table, 8080), 'established, not listening');
 		assert.ok(!procNetListens(table, 2345));
 		assert.ok(!procNetListens('', 41186));
+	});
+});
+
+suite('v1 debugger extensions', () => {
+	test('a debugger extension that did not activate is named, with its Output channel', () => {
+		assert.strictEqual(
+			notActiveMessage(attachPlan('delve', 1)!.extension!),
+			"VS Code's Go extension (golang.go) is not active; see Output → Go."
+		);
+		assert.strictEqual(
+			notActiveMessage(attachPlan('gdb-remote', 1)!.extension!, 'boom'),
+			"VS Code's CodeLLDB extension (vadimcn.vscode-lldb) is not active (boom); see Output → LLDB."
+		);
+	});
+
+	test('activating: an installed extension activates, a missing one is said to be missing', async () => {
+		// The test profile always has the YAML extension.
+		assert.strictEqual(await activateDebugger({ id: 'redhat.vscode-yaml', name: 'YAML' }), undefined);
+		assert.match((await activateDebugger({ id: 'nobody.nothing', name: 'Nothing' }))!, /not installed/);
 	});
 });

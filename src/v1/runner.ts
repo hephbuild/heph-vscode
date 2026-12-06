@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import { spawn } from "child_process";
 import { randomUUID } from "crypto";
 import {
+  DebuggerExtension,
   Endpoint,
   Prepared,
   PreparedEndpoint,
@@ -49,6 +50,42 @@ export const HAS_LAST_CONTEXT = "heph.v1.actions.hasLast";
 const STOP_GRACE_MS = 2000;
 // How many times a Debug click starts a run whose server never listened.
 const DEBUG_TRIES = 3;
+// How long a debugger's extension may take to activate.
+const ACTIVATE_TIMEOUT_MS = 30_000;
+
+// What to tell the user when `ext`, installed, is not active: it registers
+// its debug type when it activates, so VS Code cannot start a session of it.
+export function notActiveMessage(ext: DebuggerExtension, why?: string): string {
+  return (
+    `VS Code's ${ext.name} extension (${ext.id}) is not active${why ? ` (${why})` : ""}; ` +
+    `see Output → ${ext.output ?? ext.name}.`
+  );
+}
+
+// Activates the installed extension `ext`, the way a debug session of its
+// type would; `undefined` once it is active, else why it is not. Its own
+// activation failure is reported nowhere else.
+export async function activateDebugger(ext: DebuggerExtension): Promise<string | undefined> {
+  const e = vscode.extensions.getExtension(ext.id);
+  if (!e) {
+    return `VS Code's ${ext.name} extension (${ext.id}) is not installed.`;
+  }
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const timeout = new Promise<string>((resolve) => {
+      timer = setTimeout(() => resolve(`still activating after ${ACTIVATE_TIMEOUT_MS / 1000} s`), ACTIVATE_TIMEOUT_MS);
+    });
+    const late = await Promise.race([Promise.resolve(e.activate()).then(() => undefined), timeout]);
+    if (late) {
+      return notActiveMessage(ext, late);
+    }
+  } catch (err) {
+    return notActiveMessage(ext, err instanceof Error ? err.message : String(err));
+  } finally {
+    clearTimeout(timer);
+  }
+  return e.isActive ? undefined : notActiveMessage(ext);
+}
 
 // One try of a Debug click: its run, and the port and paths to attach with.
 interface Attempt {
@@ -211,6 +248,13 @@ export class RowRunner implements vscode.Disposable, vscode.DebugAdapterDescript
       }
       return undefined;
     }
+    if (plan.extension) {
+      const problem = await activateDebugger(plan.extension);
+      if (problem) {
+        this.showError(`heph: cannot debug ${row.title}: ${problem}`);
+        return undefined;
+      }
+    }
     if (plan.ready === "listen" && !canTellListening()) {
       void vscode.window.showErrorMessage(
         `heph: a ${endpoint.protocol} server serves one session, so the extension waits for it without connecting, ` +
@@ -356,7 +400,34 @@ export class RowRunner implements vscode.Disposable, vscode.DebugAdapterDescript
       }
     });
     const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(row.cwd));
-    void Promise.resolve(vscode.debug.startDebugging(folder, config)).then((ok) => !ok && a.run.stop());
+    // A refused session stops the run, and says why: VS Code itself says
+    // nothing when an extension asks.
+    const refused = (err?: unknown) => {
+      a.run.stop();
+      const ext = attachPlan(endpoint.protocol, a.port)!.extension;
+      const inactive = ext && !vscode.extensions.getExtension(ext.id)?.isActive;
+      const why = inactive
+        ? notActiveMessage(ext)
+        : `VS Code did not start the \`${config.type}\` debug session` +
+          (err === undefined ? "" : ` (${err instanceof Error ? err.message : err})`) +
+          `; see the Debug Console${ext ? ` and Output → ${ext.output ?? ext.name}` : ""}.`;
+      this.showError(`heph: could not attach to ${row.title}: ${why}`);
+    };
+    Promise.resolve(vscode.debug.startDebugging(folder, config)).then(
+      (ok) => {
+        if (!ok) {
+          refused();
+        }
+      },
+      (err) => refused(err ?? "failed")
+    );
+  }
+
+  // An error with a button to this extension's log.
+  private showError(message: string): void {
+    this.output.appendLine(message);
+    const show = "Show Log";
+    void vscode.window.showErrorMessage(message, show).then((c) => c === show && this.output.show(true));
   }
 
   // The prepare step: builds what the run needs, in the background, and
