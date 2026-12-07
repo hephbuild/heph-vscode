@@ -8,7 +8,10 @@ import { downloadAndUnzipVSCode, runTests, runVSCodeCommand } from '@vscode/test
 // (rows for pay/pay_test.go, none elsewhere) and `run` (logs its argv to
 // runs.log beside itself; exits 3 when an argument says FAIL; with
 // `--prepare`, prints a `PrepareEntry` for the `--endpoint`s and
-// `--invocation` it was given, every endpoint labelled `dap`). Anything else
+// `--invocation` it was given, every endpoint labelled `dap`; otherwise
+// writes an entrypoint record to `--json-out`: `ran`, or for an argument
+// saying INUSE a `failed` one with a `fresh_invocation_id` hint, an empty
+// file and exit 1 for EARLY, and exit 2 without opening it for OLDHEPH). Anything else
 // (e.g. the language server's `tool build-lsp`) fails, which the extension
 // reports and otherwise ignores: rows then come from `inspect file`, and no
 // lens is served.
@@ -70,6 +73,24 @@ if [ "$1" = "run" ]; then
 		done
 		echo "fake heph: building" >&2
 		printf '{"addr":"%s","invocation":"%s","sandbox":"/sandbox/id-%s","endpoints":[%s]}\\n' "$2" "$inv" "$inv" "$eps"
+		;;
+	*)
+		out=; prev=
+		for a in "$@"; do
+			if [ "$prev" = "--json-out" ]; then out="$a"; fi
+			prev="$a"
+		done
+		case "$*" in *OLDHEPH*) echo "error: unexpected argument '--json-out' found" >&2; exit 2 ;; esac
+		if [ -n "$out" ]; then
+			case "$*" in
+			*EARLY*) : > "$out"; echo "fake heph: cannot load the config" >&2; exit 1 ;;
+			*INUSE*)
+				printf '[\\n{"addr":"%s","outcome":"failed","exit_code":null,"selected":true,"hints":[{"kind":"fresh_invocation_id","text":"pick another"}]}\\n]\\n' "$2" > "$out"
+				exit 1
+				;;
+			esac
+			printf '[\\n{"addr":"%s","outcome":"ran","exit_code":0,"selected":true,"hints":[]}\\n]\\n' "$2" > "$out"
+		fi
 		;;
 	esac
 	exit 0

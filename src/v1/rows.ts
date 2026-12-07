@@ -257,7 +257,13 @@ export function isDebugRow(row: Row): boolean {
 // <id>`, and, for the prepare step, `--prepare --json`. Nothing else is added
 // (the endpoints spec, EP8). heph takes trailing args only after `--`, so the
 // flags go before one when the row has it.
-export function endpointArgv(row: Row, ports: Record<string, number>, invocation: string, prepare: boolean): string[] {
+export function endpointArgv(
+  row: Row,
+  ports: Record<string, number>,
+  invocation: string,
+  prepare: boolean,
+  jsonOut?: string
+): string[] {
   const flags: string[] = [];
   for (const e of row.endpoints) {
     flags.push("--endpoint", `${e.name}=${ports[e.name] ?? e.port}`);
@@ -265,12 +271,83 @@ export function endpointArgv(row: Row, ports: Record<string, number>, invocation
   flags.push("--invocation", invocation);
   if (prepare) {
     flags.push("--prepare", "--json");
+  } else if (jsonOut) {
+    flags.push("--json-out", jsonOut);
   }
   const dashes = row.argv.indexOf("--");
   if (dashes < 0) {
     return [...row.argv, ...flags];
   }
   return [...row.argv.slice(0, dashes), ...flags, ...row.argv.slice(dashes)];
+}
+
+// The part of a `heph run` record (output contract 2) a debug run reads.
+export interface RunRecord {
+  outcome: string;
+  exit_code: number | null;
+  hints: { kind: string }[];
+}
+
+// The entrypoint's own record in a `heph run --json-out` file: the last
+// selected record (a dependency that failed comes before it, unselected).
+// The file is a JSON list, one record per line, with no `]` when the run was
+// stopped; `undefined` when it holds no selected record.
+export function entrypointRecord(text: string): RunRecord | undefined {
+  let records: unknown[] = [];
+  try {
+    const all = JSON.parse(text);
+    records = Array.isArray(all) ? all : [];
+  } catch {
+    // A list cut short: its records are still one per line.
+    for (const line of text.split("\n")) {
+      const json = line.trim().replace(/^[[,]\s*/, "").replace(/\s*[,\]]$/, "");
+      if (json.startsWith("{")) {
+        try {
+          records.push(JSON.parse(json));
+        } catch {
+          // A torn last line.
+        }
+      }
+    }
+  }
+  for (let i = records.length - 1; i >= 0; i--) {
+    const r = records[i] as Partial<RunRecord> & { selected?: unknown };
+    if (r && typeof r === "object" && r.selected === true && typeof r.outcome === "string") {
+      return {
+        outcome: r.outcome,
+        exit_code: typeof r.exit_code === "number" ? r.exit_code : null,
+        hints: Array.isArray(r.hints) ? r.hints.filter((h) => typeof h?.kind === "string") : [],
+      };
+    }
+  }
+  return undefined;
+}
+
+// Why a debug run exited before its server was ready, from its `--json-out`
+// file (`undefined`: the file was never opened), by the endpoints spec's
+// client rules:
+// - `refused`: heph refused the command line before opening the file (exit
+//   2; also a heph older than `--json-out`). Not retried.
+// - `heph_failed`: heph failed before the run reached the entrypoint (a
+//   config it cannot load, say). Not retried.
+// - `invocation_in_use`: the ID is held by a live invocation. Retried with a
+//   fresh one.
+// - `exited`: the entrypoint ran and exited, or its port was taken. Retried
+//   with new ports and a new ID.
+export type EarlyExit = "refused" | "heph_failed" | "invocation_in_use" | "exited";
+
+export function earlyExit(jsonOut: string | undefined): EarlyExit {
+  if (jsonOut === undefined) {
+    return "refused";
+  }
+  const record = entrypointRecord(jsonOut);
+  if (!record) {
+    return "heph_failed";
+  }
+  if (record.outcome === "failed" && record.hints.some((h) => h.kind === "fresh_invocation_id")) {
+    return "invocation_in_use";
+  }
+  return "exited";
 }
 
 // `--invocation`'s rule: `[a-z0-9_-]{1,64}`, lowercase.

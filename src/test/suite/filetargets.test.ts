@@ -72,16 +72,35 @@ suite('v1 heph.run and the Test Explorer (fake heph)', function () {
 		assert.strictEqual(await run(rows[2]), 0);
 		const lines = runs();
 		assert.strictEqual(lines.length, 6, lines.join('\n'));
-		const m = /^run \/\/pay:test_debug@test=TestA (--endpoint debug=\d+ --invocation vsc-[0-9a-f]{16})( --prepare --json)?$/;
+		const m = /^run \/\/pay:test_debug@test=TestA (--endpoint debug=\d+ --invocation vsc-[0-9a-f]{16})( --prepare --json| --json-out \S+)$/;
 		const flags = new Set<string | undefined>();
 		for (let i = 0; i < lines.length; i += 2) {
 			const [prepare, started] = [lines[i], lines[i + 1]];
 			assert.strictEqual(m.exec(prepare)?.[2], ' --prepare --json', prepare);
-			assert.strictEqual(m.exec(started)?.[2], undefined, started);
+			assert.match(m.exec(started)?.[2] ?? '', /^ --json-out \S+vsc-[0-9a-f]{16}\.json$/, started);
 			assert.strictEqual(m.exec(started)?.[1], m.exec(prepare)?.[1], 'the run reuses the prepared ports and invocation');
 			flags.add(m.exec(started)?.[1]);
 		}
 		assert.strictEqual(flags.size, 3, 'each try has its own invocation ID');
+	});
+
+	// What the run's `--json-out` file says decides a retry (the endpoints
+	// spec's client rules).
+	const debugRow = (addr: string) => ({ ...rows[2], addr, argv: [fakeBin, 'run', addr] });
+	test('a debug run whose ID is in use is retried with a fresh one', async () => {
+		fs.rmSync(log(), { force: true });
+		assert.strictEqual(await run(debugRow('//pay:test_debug@test=INUSE')), 1);
+		const ids = runs().filter((l) => !l.endsWith('--prepare --json')).map((l) => /--invocation (\S+)/.exec(l)?.[1]);
+		assert.strictEqual(runs().length, 6, runs().join('\n'));
+		assert.strictEqual(new Set(ids).size, 3);
+	});
+
+	test('a debug run where heph fails before the entrypoint, or refuses the command line, is not retried', async () => {
+		for (const addr of ['//pay:test_debug@test=EARLY', '//pay:test_debug@test=OLDHEPH']) {
+			fs.rmSync(log(), { force: true });
+			assert.notStrictEqual(await run(debugRow(addr)), 0);
+			assert.strictEqual(runs().length, 2, runs().join('\n'));
+		}
 	});
 
 	test('a debug row whose prepare step fails runs nothing more', async () => {

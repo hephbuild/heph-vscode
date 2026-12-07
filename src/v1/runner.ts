@@ -1,6 +1,9 @@
 import * as vscode from "vscode";
 import { spawn } from "child_process";
 import { randomUUID } from "crypto";
+import fs = require("fs");
+import os = require("os");
+import path = require("path");
 import {
   DebuggerExtension,
   Endpoint,
@@ -8,6 +11,7 @@ import {
   PreparedEndpoint,
   Row,
   attachPlan,
+  earlyExit,
   commandLine,
   debuggable,
   endpointArgv,
@@ -40,7 +44,8 @@ import { canTellListening, freePorts, waitUntilReady } from "./ports";
 //      configuration, filled from step 2. Ending the debug session stops the
 //      run (after a moment to exit by itself), and the run exiting ends the
 //      session. A run that exits before its server is ready is retried from
-//      step 1 with new ports and a new ID, three tries in all.
+//      step 1 with new ports and a new ID, three tries in all, unless its
+//      `--json-out` file says heph failed before the entrypoint ran.
 //
 // It never signals anything it did not start.
 
@@ -94,6 +99,9 @@ interface Attempt {
   run: Running;
   port: number;
   prep: PreparedEndpoint | undefined;
+  // The run's `--json-out` file, read when it exits before its server is
+  // ready.
+  jsonOut: string;
   exited: boolean;
   // The program's exit code as its debug session reported it (DAP's
   // `exited`): the run's own code is lost when a server that outlives the
@@ -269,6 +277,18 @@ export class RowRunner implements vscode.Disposable, vscode.DebugAdapterDescript
       return undefined;
     }
 
+    // Each run's `--json-out` file, a fresh path per run (heph leaves the
+    // path as it was when it refuses the command line), in a directory of
+    // this click's, removed when it ends.
+    let outDir: string;
+    try {
+      outDir = fs.mkdtempSync(path.join(os.tmpdir(), "heph-vscode-"));
+    } catch (err) {
+      this.showError(`heph: cannot debug ${row.title}: ${err instanceof Error ? err.message : err}`);
+      return undefined;
+    }
+    const cleanup = () => fs.rmSync(outDir, { recursive: true, force: true });
+
     // Steps 1 to 3 with fresh ports and a fresh invocation ID.
     const launch = async (): Promise<Attempt | undefined> => {
       const picked = await freePorts(row.endpoints.length);
@@ -279,11 +299,13 @@ export class RowRunner implements vscode.Disposable, vscode.DebugAdapterDescript
       if (!prepared) {
         return undefined;
       }
-      const run = await this.startTask(row, endpointArgv(row, ports, invocation, false));
+      const jsonOut = path.join(outDir, `${invocation}.json`);
+      const run = await this.startTask(row, endpointArgv(row, ports, invocation, false, jsonOut));
       const attempt: Attempt = {
         run,
         port: ports[endpoint.name],
         prep: prepared.endpoints.find((e) => e.name === endpoint.name),
+        jsonOut,
         exited: false,
       };
       void run.done.then(() => (attempt.exited = true));
@@ -292,6 +314,7 @@ export class RowRunner implements vscode.Disposable, vscode.DebugAdapterDescript
 
     let attempt = await launch();
     if (!attempt) {
+      cleanup();
       return undefined;
     }
     // What `run` waits on: the last attempt's run, across retries.
@@ -299,11 +322,13 @@ export class RowRunner implements vscode.Disposable, vscode.DebugAdapterDescript
     let stopped = false;
     let finish: (code: number | undefined) => void = () => undefined;
     const done = new Promise<number | undefined>((resolve) => (finish = resolve));
+    void done.finally(cleanup);
 
     void (async () => {
       // Step 4. A run that exits before its port is ready had its port or its
       // invocation ID taken, or its debugger failed to start: the spec's
-      // client retries from step 1, a few times.
+      // client retries from step 1, a few times. Unless its `--json-out`
+      // file says heph itself failed first, which a retry would repeat.
       for (let tries = 1; ; tries++) {
         const a: Attempt = attempt;
         current = a.run;
@@ -331,6 +356,22 @@ export class RowRunner implements vscode.Disposable, vscode.DebugAdapterDescript
           return;
         }
         const code = await a.run.done;
+        let file: string | undefined;
+        try {
+          file = fs.readFileSync(a.jsonOut, "utf8");
+        } catch {
+          // Never opened.
+        }
+        const why = earlyExit(file);
+        if (!stopped && (why === "refused" || why === "heph_failed")) {
+          void vscode.window.showWarningMessage(
+            why === "refused"
+              ? `heph: heph refused the run of ${row.title} (a heph without \`run --json-out\` is older than this extension); see its terminal.`
+              : `heph: heph failed before it ran ${row.title}; see its terminal.`
+          );
+          finish(code);
+          return;
+        }
         if (stopped || tries >= DEBUG_TRIES) {
           if (!stopped) {
             void vscode.window.showWarningMessage(
@@ -342,7 +383,11 @@ export class RowRunner implements vscode.Disposable, vscode.DebugAdapterDescript
           finish(code);
           return;
         }
-        this.output.appendLine(`heph: ${row.title}: exited before its server listened; retrying with new ports and a new invocation ID`);
+        this.output.appendLine(
+          why === "invocation_in_use"
+            ? `heph: ${row.title}: its invocation ID is in use; retrying with a fresh one`
+            : `heph: ${row.title}: exited before its server listened; retrying with new ports and a new invocation ID`
+        );
         const next = await launch();
         if (!next) {
           finish(code);

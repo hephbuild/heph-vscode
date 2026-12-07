@@ -4,6 +4,8 @@ import { spawnSync } from 'child_process';
 import {
 	attachPlan,
 	commandLine,
+	earlyExit,
+	entrypointRecord,
 	debugCounterpart,
 	endpointArgv,
 	isDebugRow,
@@ -147,15 +149,15 @@ suite('v1 rows (heph/fileTargets)', () => {
 		assert.strictEqual(lensTitle({ ...ft.rows[3], endpoints: [{ ...DELVE, protocol: 'jdwp' }] }), '$(play) Debug test');
 	});
 
-	test('a debug click adds --endpoint for every endpoint, --invocation, and --prepare --json for the prepare step', () => {
+	test('a debug click adds --endpoint for every endpoint, --invocation, and --prepare --json for the prepare step, --json-out for the run', () => {
 		const ft = parseFileTargets(example)!;
 		const dbg = { ...ft.rows[3], endpoints: [DELVE, { name: 'web', protocol: 'http', port: 8080, dial: false }] };
 		const addr = '//go/payments:test_debug@test=TestRefund,v=host';
 		assert.deepStrictEqual(endpointArgv(dbg, { debug: 41234, web: 41235 }, 'vsc-1', true), [
 			HEPH, 'run', addr, '--endpoint', 'debug=41234', '--endpoint', 'web=41235', '--invocation', 'vsc-1', '--prepare', '--json',
 		]);
-		assert.deepStrictEqual(endpointArgv(dbg, { debug: 41234, web: 41235 }, 'vsc-1', false), [
-			HEPH, 'run', addr, '--endpoint', 'debug=41234', '--endpoint', 'web=41235', '--invocation', 'vsc-1',
+		assert.deepStrictEqual(endpointArgv(dbg, { debug: 41234, web: 41235 }, 'vsc-1', false, '/t/vsc-1.json'), [
+			HEPH, 'run', addr, '--endpoint', 'debug=41234', '--endpoint', 'web=41235', '--invocation', 'vsc-1', '--json-out', '/t/vsc-1.json',
 		]);
 		assert.deepStrictEqual(ft.rows[3].argv, example.rows[3].argv, 'the row is not changed');
 		// Trailing args go after `--`, so the flags go before it.
@@ -345,5 +347,31 @@ suite('v1 run header', () => {
 			`\x1b[1m▶ Run test\x1b[22m  //pay:t@test=A\n\x1b[2m$ /bin/sh -c 'printf "<%s>" "$@"; exit 3' sh 'it'\\''s' '$HOME' 'a b' ''\x1b[22m\n\n` +
 				"<it's><$HOME><a b><>"
 		);
+	});
+});
+
+suite('v1 run --json-out', () => {
+	const rec = (o: object) => JSON.stringify({ addr: '//a:b', outcome: 'ran', exit_code: 0, selected: true, hints: [], ...o });
+	test('the entrypoint record is the last selected one, in a closed list or one cut short', () => {
+		const dep = rec({ addr: '//dep:x', outcome: 'failed', selected: false, exit_code: 2 });
+		const own = rec({ outcome: 'skipped', exit_code: null });
+		assert.deepStrictEqual(entrypointRecord(`[\n${dep},\n${own}\n]\n`), { outcome: 'skipped', exit_code: null, hints: [] });
+		assert.deepStrictEqual(entrypointRecord(`[\n${dep},\n${own}\n`)?.outcome, 'skipped', 'no ]');
+		assert.strictEqual(entrypointRecord(`[\n${dep}\n]`), undefined, 'a dependency only');
+		assert.strictEqual(entrypointRecord(''), undefined);
+		assert.strictEqual(entrypointRecord('['), undefined);
+		assert.strictEqual(entrypointRecord(`[\n${own.slice(0, 20)}`), undefined, 'a torn line');
+	});
+
+	test('why a debug run exited early, by the client rules', () => {
+		assert.strictEqual(earlyExit(undefined), 'refused');
+		assert.strictEqual(earlyExit(''), 'heph_failed');
+		assert.strictEqual(earlyExit('['), 'heph_failed');
+		const inUse = rec({ outcome: 'failed', exit_code: null, hints: [{ kind: 'fresh_invocation_id', text: 'x' }] });
+		assert.strictEqual(earlyExit(`[\n${inUse}\n]`), 'invocation_in_use');
+		// The kind is the contract, never the text.
+		const other = rec({ outcome: 'failed', exit_code: null, hints: [{ kind: 'other', text: 'is in use by a live invocation' }] });
+		assert.strictEqual(earlyExit(`[\n${other}\n]`), 'exited');
+		assert.strictEqual(earlyExit(`[\n${rec({})}\n]`), 'exited');
 	});
 });
