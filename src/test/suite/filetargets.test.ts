@@ -188,6 +188,36 @@ suite('v1 lenses (real heph)', function () {
 		);
 	});
 
+	// Each lens family has its own switch, read live.
+	test('the lens settings hide the run lenses and the copy-address lenses, and bring them back', async function () {
+		const allLenses = async (uri: vscode.Uri) =>
+			(await vscode.commands.executeCommand<vscode.CodeLens[]>('vscode.executeCodeLensProvider', uri)) ?? [];
+		const copyLenses = async (uri: vscode.Uri) =>
+			(await allLenses(uri)).filter((l) => /^heph\.v1\.(copyAddress|pickAddress)$/.test(l.command?.command ?? ''));
+		const sh = vscode.Uri.file(path.join(workspaceDir!, 'act', 'x.sh'));
+		const build = vscode.Uri.file(path.join(workspaceDir!, 'act', 'BUILD'));
+		await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(sh));
+		if ((await waitFor(() => runLenses(sh), (l) => l.length >= 3, 60_000)).length < 3) {
+			this.skip();
+		}
+		await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(build));
+		assert.ok((await waitFor(() => copyLenses(build), (l) => l.length >= 1, 60_000)).length >= 1, 'copy-address lenses');
+
+		const config = vscode.workspace.getConfiguration('heph.v1');
+		try {
+			await config.update('actions.codelens', false, vscode.ConfigurationTarget.Global);
+			assert.deepStrictEqual(await waitFor(() => runLenses(sh), (l) => l.length === 0, 30_000), []);
+			assert.ok((await copyLenses(build)).length >= 1, 'only the run lenses are hidden');
+			await config.update('copyAddr.codelens', false, vscode.ConfigurationTarget.Global);
+			assert.deepStrictEqual(await waitFor(() => copyLenses(build), (l) => l.length === 0, 30_000), []);
+		} finally {
+			await config.update('actions.codelens', undefined, vscode.ConfigurationTarget.Global);
+			await config.update('copyAddr.codelens', undefined, vscode.ConfigurationTarget.Global);
+		}
+		assert.ok((await waitFor(() => runLenses(sh), (l) => l.length >= 3, 30_000)).length >= 3, 'run lenses back');
+		assert.ok((await waitFor(() => copyLenses(build), (l) => l.length >= 1, 30_000)).length >= 1, 'copy lenses back');
+	});
+
 	// The whole endpoints flow on `js/app.js` (runTest.ts): the prepare step,
 	// the run in the invocation sandbox, the wait, js-debug's attach. The
 	// breakpoint is set on the workspace file and node runs the sandbox's copy,
