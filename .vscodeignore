@@ -4,6 +4,9 @@
 **
 
 !dist/extension.js
+# The web build (package.json `browser`) and the VM kernel it loads.
+!dist/web/extension.js
+!dist/web/unkernel.wasm
 !icons/**
 !syntaxes/**
 !LICENSE.md

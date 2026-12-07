@@ -1,15 +1,14 @@
 import * as vscode from "vscode";
-import { randomUUID } from "crypto";
 import {
   DocumentSymbol,
   DocumentSymbolRequest,
   ErrorCodes,
-  LanguageClient,
+  BaseLanguageClient,
   ResponseError,
   WorkDoneProgress,
   WorkDoneProgressBegin,
   WorkDoneProgressReport,
-} from "vscode-languageclient/node";
+} from "vscode-languageclient";
 import { HephLanguageClient } from "./lsp";
 import { HephActivity } from "./activity";
 
@@ -105,7 +104,7 @@ export function lensTitle(items: AddrItem[]): string {
 
 // Straight to the server, past the middleware's pause: callers check it.
 async function requestDocumentSymbols(
-  client: LanguageClient,
+  client: BaseLanguageClient,
   doc: vscode.TextDocument,
   token: vscode.CancellationToken
 ): Promise<CodeSymbol[] | undefined> {
@@ -201,7 +200,7 @@ export class CopyTargetAddress {
   }
 
   private async documentTargets(
-    client: LanguageClient,
+    client: BaseLanguageClient,
     doc: vscode.TextDocument,
     token: vscode.CancellationToken
   ): Promise<Listing> {
@@ -212,12 +211,12 @@ export class CopyTargetAddress {
   }
 
   private async packageTargets(
-    client: LanguageClient,
+    client: BaseLanguageClient,
     uri: vscode.Uri,
     token: vscode.CancellationToken,
     progress: (message: string) => void
   ): Promise<Listing> {
-    const workDoneToken = randomUUID();
+    const workDoneToken = globalThis.crypto.randomUUID();
     let title = "";
     const sub = client.onProgress(WorkDoneProgress.type, workDoneToken, (value) => {
       if (value.kind === "end") {

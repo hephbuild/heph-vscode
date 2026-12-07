@@ -21,6 +21,7 @@
   },
   "publisher": "hephbuild",
   "main": "./dist/extension.js",
+  "browser": "./dist/web/extension.js",
   "contributes": {
     "configurationDefaults": {
       "[hephbuild]": {
@@ -175,6 +176,16 @@
           "type": "boolean",
           "default": true,
           "description": "v1: show a code lens on each call that declares targets in BUILD files, to copy their addresses. Paused automatic target listing (status bar) leaves one on-demand lens per file"
+        },
+        "heph.web.imageUrl": {
+          "type": "string",
+          "default": "",
+          "description": "VS Code for the Web: URL of the root file system image of the VM heph runs in (an erofs image, optionally gzipped, served with CORS). Empty: the heph playground's image"
+        },
+        "heph.web.assetProxy": {
+          "type": "string",
+          "default": "https://proxy.hephbuild.workers.dev/heph-release?",
+          "description": "VS Code for the Web: prefix of the CORS proxy heph's release binaries are downloaded through (GitHub serves them without CORS headers); the asset's GitHub URL is appended. Empty: download from GitHub directly"
         }
       }
     },
@@ -240,13 +251,15 @@
   "icon": "icons/icon-dark.png",
   "scripts": {
     "vscode:prepublish": "npm run bundle",
-    "bundle": "vite build",
+    "bundle": "vite build && vite build -c vite.web.config.mjs",
     "compile": "tsc -p ./",
     "watch": "vite build --watch --mode development",
-    "check-types": "tsc -p ./ --noEmit",
+    "watch-web": "vite build -c vite.web.config.mjs --watch --mode development",
+    "check-types": "tsc -p ./ --noEmit && tsc -p tsconfig.web.json",
     "pretest": "npm run compile && npm run bundle && npm run lint",
     "lint": "eslint src",
-    "test": "node ./out/test/runTest.js"
+    "test": "node ./out/test/runTest.js",
+    "test-web": "node src/test/web/runTest.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.0.0",
@@ -254,6 +267,7 @@
     "@types/node": "^24.13.1",
     "@types/vscode": "^1.96.0",
     "@vscode/test-electron": "^3.1.0",
+    "@vscode/test-web": "^0.0.81",
     "eslint": "^9.0.0",
     "glob": "^11.0.3",
     "mocha": "^11.7.6",
@@ -263,6 +277,7 @@
   },
   "dependencies": {
     "lru-cache": "^11.2.2",
+    "unkernel": "0.2.0-261127-3b71fa5",
     "vscode-languageclient": "^9.0.1"
   }
 }

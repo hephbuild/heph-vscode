@@ -1,0 +1,22 @@
+// The web build (package.json `browser`, bundled by vite.web.config.mjs):
+// type-checked against a web worker's globals and without Node's, so Node
+// APIs cannot slip into it. Shared v1 modules are checked under both configs.
+{
+	"compilerOptions": {
+		"module": "ESNext",
+		"moduleResolution": "bundler",
+		"target": "ES2022",
+		"lib": [
+			"ES2022",
+			"WebWorker"
+		],
+		"types": [],
+		"noEmit": true,
+		"skipLibCheck": true,
+		"strict": true
+	},
+	"include": [
+		"src/extension.web.ts",
+		"src/test/web/**/*.ts"
+	]
+}

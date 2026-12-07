@@ -15,5 +15,13 @@
 		// "noImplicitReturns": true, /* Report error when not all code paths in function return a value. */
 		// "noFallthroughCasesInSwitch": true, /* Report errors for fallthrough cases in switch statement. */
 		// "noUnusedParameters": true,  /* Report errors on unused parameters. */
-	}
+	},
+	// The web build (VS Code for the Web) has its own config: a web worker's
+	// globals and no Node, see tsconfig.web.json.
+	"exclude": [
+		"node_modules",
+		"src/extension.web.ts",
+		"src/v1/web/**",
+		"src/test/web/**"
+	]
 }

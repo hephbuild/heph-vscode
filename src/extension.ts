@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import { activate as activateV0 } from "./v0/extension";
 import { activate as activateV1 } from "./v1/extension";
+import { NodeHost } from "./v1/node";
 
 type Mode = "v0" | "v1";
 
@@ -34,7 +35,7 @@ export function activate(context: vscode.ExtensionContext) {
 
   switch (activeMode) {
     case "v1":
-      activateV1(context);
+      activateV1(context, () => new NodeHost());
       break;
     case "v0":
     default:

@@ -11,12 +11,30 @@ import {
   copyAddress,
 } from "./copyaddr";
 import { HephActivity, TOGGLE_COMMAND } from "./activity";
+import { HephHost } from "./host";
 
-export function activate(context: vscode.ExtensionContext) {
+// `makeHost` says where heph runs: on this machine (desktop) or in a VM in
+// the extension host (web). It gets the output channel to log to.
+export function activate(
+  context: vscode.ExtensionContext,
+  makeHost: (output: vscode.OutputChannel) => HephHost & vscode.Disposable
+) {
   console.log("heph-vscode (v1) is now active!");
 
   const output = vscode.window.createOutputChannel("heph Language Server");
   context.subscriptions.push(output);
+  // Development and test runs also log to the console, where a test run
+  // (the web suite's browser included) shows it.
+  if (context.extensionMode !== vscode.ExtensionMode.Production) {
+    const appendLine = output.appendLine.bind(output);
+    output.appendLine = (line: string) => {
+      console.log(`[heph] ${line}`);
+      appendLine(line);
+    };
+  }
+
+  const host = makeHost(output);
+  context.subscriptions.push(host);
 
   const activity = new HephActivity(context.workspaceState);
   context.subscriptions.push(
@@ -24,7 +42,7 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.commands.registerCommand(TOGGLE_COMMAND, () => activity.setPaused(!activity.paused))
   );
 
-  const lsp = new HephLanguageClient(output, activity);
+  const lsp = new HephLanguageClient(output, activity, host);
   context.subscriptions.push(
     new vscode.Disposable(() => {
       void lsp.stop();
@@ -49,7 +67,7 @@ export function activate(context: vscode.ExtensionContext) {
     void reportFailure("heph: failed to start language server", err);
   });
 
-  const configSchema = new ConfigSchemaProvider(output);
+  const configSchema = new ConfigSchemaProvider(output, host);
   context.subscriptions.push(configSchema);
   void configSchema.register(context).catch((err) => {
     output.appendLine(`heph: failed to register the .hephconfig schema: ${err}`);
