@@ -1,29 +1,28 @@
 import * as vscode from "vscode";
 import {
+  BaseLanguageClient,
   CloseAction,
   ErrorAction,
   ErrorHandler,
-  LanguageClient,
   LanguageClientOptions,
-  ServerOptions,
-} from "vscode-languageclient/node";
-import { bin } from "./bin";
+} from "vscode-languageclient";
 import { HephActivity } from "./activity";
+import { HephHost } from "./host";
 
 // The heph CLI hosts the language server, speaking LSP over stdio:
 // `heph tool build-lsp`.
 const LSP_ARGS = ["tool", "build-lsp"];
 
-
 export class HephLanguageClient {
-  private client: LanguageClient | undefined;
+  private client: BaseLanguageClient | undefined;
   // Serializes start/stop/restart so a second restart can't race a start that
   // is still tearing down a failed client.
   private pending: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly output: vscode.OutputChannel,
-    private readonly activity: HephActivity
+    private readonly activity: HephActivity,
+    private readonly host: HephHost
   ) {}
 
   // The default error handler restarts the server up to 4 times on crash and
@@ -38,18 +37,7 @@ export class HephLanguageClient {
     };
   }
 
-  private buildClient(): LanguageClient {
-    // No `transport` set: the Executable form defaults to communicating over
-    // the child's stdio streams without appending a `--stdio` arg to the
-    // command. heph speaks LSP over stdio directly.
-    const serverOptions: ServerOptions = {
-      command: bin(),
-      args: LSP_ARGS,
-      options: {
-        cwd: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
-      },
-    };
-
+  private buildClient(): BaseLanguageClient {
     const clientOptions: LanguageClientOptions = {
       documentSelector: [{ language: "hephbuild" }],
       outputChannel: this.output,
@@ -80,10 +68,10 @@ export class HephLanguageClient {
       },
     };
 
-    return new LanguageClient(
+    return this.host.createLanguageClient(
       "hephLsp",
       "heph Language Server",
-      serverOptions,
+      LSP_ARGS,
       clientOptions
     );
   }
@@ -91,7 +79,7 @@ export class HephLanguageClient {
   // The client to send requests through, running or still starting (a
   // request then waits for the start). There is none after a failed start,
   // until `heph.v1.lsp.restart`.
-  requestClient(): LanguageClient {
+  requestClient(): BaseLanguageClient {
     if (!this.client) {
       throw new Error(
         'heph language server is not running; run "heph: restart language server"'
@@ -136,7 +124,7 @@ export class HephLanguageClient {
       // stop() throws. Drop it so the next start() rebuilds from scratch.
       this.client = undefined;
       await client.dispose().catch(() => undefined);
-      throw new LspStartError(err);
+      throw new LspStartError(`${this.host.describe()} ${LSP_ARGS.join(" ")}`, err);
     }
   }
 
@@ -157,13 +145,9 @@ export class HephLanguageClient {
 
 // Wraps the underlying start failure with a stable, user-readable message.
 export class LspStartError extends Error {
-  constructor(readonly cause: unknown) {
+  constructor(command: string, readonly cause: unknown) {
     const detail = cause instanceof Error ? cause.message : String(cause);
-    super(
-      `heph language server failed to start (\`${bin()} ${LSP_ARGS.join(
-        " "
-      )}\`): ${detail}`
-    );
+    super(`heph language server failed to start (\`${command}\`): ${detail}`);
     this.name = "LspStartError";
   }
 }

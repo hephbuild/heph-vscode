@@ -1,7 +1,5 @@
 import * as vscode from "vscode";
-import { execFile } from "child_process";
-import path = require("path");
-import { bin } from "./bin";
+import { HephHost } from "./host";
 
 // Completion, hover and validation for `.hephconfig` files, from the JSON
 // Schema printed by `heph tool config-schema`.
@@ -30,8 +28,8 @@ const DONT_ASK_YAML_KEY = "heph.v1.configSchema.dontAskForYamlExtension";
 
 // The base config, its legacy name, and the profiles laid over them
 // (`ci.hephconfig`), in any directory.
-export function isConfigFile(fsPath: string): boolean {
-  const name = path.basename(fsPath);
+export function isConfigFile(filePath: string): boolean {
+  const name = filePath.split(/[\\/]/).pop() ?? "";
   return name.endsWith(".hephconfig") || name.endsWith(".hephconfig2");
 }
 
@@ -54,12 +52,15 @@ interface Entry {
 }
 
 export class ConfigSchemaProvider implements vscode.Disposable {
-  // Keyed by the directory the config file is in: that is the workspace root
-  // whose pin decides which heph prints the schema.
+  // Keyed by the directory the config file is in (its URI): that is the
+  // workspace root whose pin decides which heph prints the schema.
   private readonly entries = new Map<string, Entry>();
   private readonly disposables: vscode.Disposable[] = [];
 
-  constructor(private readonly output: vscode.OutputChannel) {}
+  constructor(
+    private readonly output: vscode.OutputChannel,
+    private readonly host: HephHost
+  ) {}
 
   async register(context: vscode.ExtensionContext): Promise<void> {
     const ext = vscode.extensions.getExtension<YamlExtensionAPI>(YAML_EXTENSION_ID);
@@ -90,13 +91,11 @@ export class ConfigSchemaProvider implements vscode.Disposable {
     const watcher = vscode.workspace.createFileSystemWatcher(CONFIG_GLOB);
     this.disposables.push(
       watcher,
-      watcher.onDidChange((uri) => this.refresh(path.dirname(uri.fsPath))),
-      watcher.onDidCreate((uri) => this.refresh(path.dirname(uri.fsPath))),
-      vscode.workspace.onDidChangeConfiguration((e) => {
-        if (e.affectsConfiguration("heph.bin1")) {
-          for (const dir of this.entries.keys()) {
-            this.refresh(dir);
-          }
+      watcher.onDidChange((uri) => this.refresh(dirOf(uri))),
+      watcher.onDidCreate((uri) => this.refresh(dirOf(uri))),
+      this.host.onDidChangeBinary(() => {
+        for (const dir of this.entries.keys()) {
+          this.refresh(dir);
         }
       })
     );
@@ -104,11 +103,11 @@ export class ConfigSchemaProvider implements vscode.Disposable {
 
   private requestSchema(resource: string): string | undefined {
     const uri = vscode.Uri.parse(resource);
-    if (uri.scheme !== "file" || !isConfigFile(uri.fsPath)) {
+    if (!this.host.supports(uri) || !isConfigFile(uri.path)) {
       return undefined;
     }
 
-    const dir = path.dirname(uri.fsPath);
+    const dir = dirOf(uri);
     let entry = this.entries.get(dir);
     if (!entry) {
       entry = { generation: 0, content: this.fetch(dir) };
@@ -150,46 +149,37 @@ export class ConfigSchemaProvider implements vscode.Disposable {
   }
 
   // Never rejects: a failure is logged and yields the empty schema, without a
-  // retry until the config or `heph.bin1` changes.
-  private fetch(dir: string): Promise<string> {
-    const command = bin();
-    return new Promise((resolve) => {
-      execFile(
-        command,
-        ["tool", "config-schema"],
-        { cwd: dir, timeout: TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 },
-        (err, stdout, stderr) => {
-          const fail = (reason: string) => {
-            this.output.appendLine(
-              `heph: no .hephconfig schema for ${dir}: \`${command} tool config-schema\` ${reason}`
-            );
-            if (stderr.trim()) {
-              this.output.appendLine(stderr.trimEnd());
-            }
-            resolve(EMPTY_SCHEMA);
-          };
-
-          if (err) {
-            fail(err.killed ? `timed out after ${TIMEOUT_MS / 1000}s` : `failed: ${err.message}`);
-            return;
-          }
-
-          let parsed: unknown;
-          try {
-            parsed = JSON.parse(stdout);
-          } catch {
-            fail("did not print JSON");
-            return;
-          }
-          if (typeof parsed !== "object" || parsed === null || !("$schema" in parsed)) {
-            fail("printed JSON without a $schema key");
-            return;
-          }
-
-          resolve(stdout);
-        }
+  // retry until the config or the heph binary changes.
+  private async fetch(dir: string): Promise<string> {
+    const { stdout, stderr, error, timedOut } = await this.host.exec(
+      ["tool", "config-schema"],
+      vscode.Uri.parse(dir),
+      TIMEOUT_MS
+    );
+    const fail = (reason: string) => {
+      this.output.appendLine(
+        `heph: no .hephconfig schema for ${dir}: \`${this.host.describe()} tool config-schema\` ${reason}`
       );
-    });
+      if (stderr.trim()) {
+        this.output.appendLine(stderr.trimEnd());
+      }
+      return EMPTY_SCHEMA;
+    };
+
+    if (error !== undefined) {
+      return fail(timedOut ? `timed out after ${TIMEOUT_MS / 1000}s` : `failed: ${error}`);
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(stdout);
+    } catch {
+      return fail("did not print JSON");
+    }
+    if (typeof parsed !== "object" || parsed === null || !("$schema" in parsed)) {
+      return fail("printed JSON without a $schema key");
+    }
+    return stdout;
   }
 
   private async suggestYamlExtension(context: vscode.ExtensionContext): Promise<void> {
@@ -223,4 +213,9 @@ export class ConfigSchemaProvider implements vscode.Disposable {
       d.dispose();
     }
   }
+}
+
+// The directory a config file is in, as the key of its schema entry.
+function dirOf(uri: vscode.Uri): string {
+  return vscode.Uri.joinPath(uri, "..").toString();
 }
