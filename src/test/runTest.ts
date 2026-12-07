@@ -215,7 +215,7 @@ function makeWorkspace(): { dir: string; expectedKeys: string[]; fakeBin?: strin
 			const [url, checksum] = goPlugin;
 			fs.appendFileSync(
 				path.join(dir, '.hephconfig'),
-				`  - url: ${url}\n` + (checksum ? `    checksum: ${checksum}\n` : '') + '    options:\n      gotool: host\n'
+				`  - url: ${url}\n` + (checksum ? `    checksum: ${checksum}\n` : '') + '    options:\n      gotool: host\n      dlv: "//@heph/bin:dlv"\n'
 			);
 			const goarch = process.arch === 'x64' ? 'amd64' : process.arch;
 			fs.writeFileSync(
