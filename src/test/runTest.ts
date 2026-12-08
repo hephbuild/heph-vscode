@@ -4,9 +4,17 @@ import * as path from 'path';
 
 import { downloadAndUnzipVSCode, runTests, runVSCodeCommand } from '@vscode/test-electron';
 
-// A stand-in for heph1 that only knows `tool config-schema`. Anything else
+// A stand-in for heph1 that knows `tool config-schema`, `inspect file --json`
+// (rows for pay/pay_test.go, none elsewhere) and `run` (logs its argv to
+// runs.log beside itself; exits 3 when an argument says FAIL; with
+// `--prepare`, prints a `PrepareEntry` for the `--endpoint`s and
+// `--invocation` it was given, every endpoint labelled `dap`; otherwise
+// writes an entrypoint record to `--json-out`: `ran`, or for an argument
+// saying INUSE a `failed` one with a `fresh_invocation_id` hint, an empty
+// file and exit 1 for EARLY, and exit 2 without opening it for OLDHEPH). Anything else
 // (e.g. the language server's `tool build-lsp`) fails, which the extension
-// reports and otherwise ignores.
+// reports and otherwise ignores: rows then come from `inspect file`, and no
+// lens is served.
 const FAKE_SCHEMA = {
 	$schema: 'https://json-schema.org/draft/2020-12/schema',
 	type: 'object',
@@ -17,7 +25,76 @@ const FAKE_SCHEMA = {
 	},
 };
 
+// `heph inspect file pay/pay_test.go --json` in the attached targets spec's
+// shape (O19): a cached file row, two symbol rows and a debug row on TestA.
+// Written to fake-targets.json, which the suite reads too.
+function fakeTargets(bin: string, root: string) {
+	const row = (addr: string, title: string, at: object, extra: object = {}) => ({
+		addr, target: null, title, doc: '', at,
+		argv: [bin, 'run', addr], cwd: root, entrypoint: true, cached: false, endpoints: [], ...extra,
+	});
+	const sym = (line: number, end: number, symbol: string) => ({ kind: 'symbol', line, end_line: end, symbol });
+	return {
+		file: 'pay/pay_test.go',
+		line: null,
+		rows: [
+			row('//pay:test', 'Test package', { kind: 'file', line: null, end_line: null, symbol: null },
+				{ argv: [bin, 'run', '--force', '//pay:test'], entrypoint: false, cached: true }),
+			row('//pay:test_run@test=TestA', 'Run test', sym(3, 6, 'TestA')),
+			row('//pay:test_debug@test=TestA', 'Debug test', sym(3, 6, 'TestA'), { endpoints: [{ name: 'debug', protocol: 'dap', port: 2345, dial: false }] }),
+			row('//pay:test_run@test=TestFAIL', 'Run test', sym(7, 9, 'TestFAIL')),
+		],
+		skipped: [{ addr: '//pay:xtest_run', reason: 'value_unaddressable', line: 1 }],
+	};
+}
+
 const FAKE_HEPH = `#!/bin/sh
+if [ "$1" = "inspect" ] && [ "$2" = "file" ]; then
+	case "$3" in
+	*pay/pay_test.go)
+		cat "$(dirname "$0")/fake-targets.json"
+		;;
+	*) echo '{"rows":[],"skipped":[]}' ;;
+	esac
+	exit 0
+fi
+if [ "$1" = "run" ]; then
+	echo "$*" >> "$(dirname "$0")/runs.log"
+	case "$*" in *FAIL*) exit 3 ;; esac
+	case " $* " in
+	*" --prepare "*)
+		inv=; eps=; prev=
+		for a in "$@"; do
+			if [ "$prev" = "--invocation" ]; then inv="$a"; fi
+			if [ "$prev" = "--endpoint" ]; then
+				eps="$eps\${eps:+,}{\\"name\\":\\"\${a%%=*}\\",\\"protocol\\":\\"dap\\",\\"address\\":\\"127.0.0.1:\${a#*=}\\",\\"dial\\":false,\\"source_map\\":[],\\"program\\":null}"
+			fi
+			prev="$a"
+		done
+		echo "fake heph: building" >&2
+		printf '{"addr":"%s","invocation":"%s","sandbox":"/sandbox/id-%s","endpoints":[%s]}\\n' "$2" "$inv" "$inv" "$eps"
+		;;
+	*)
+		out=; prev=
+		for a in "$@"; do
+			if [ "$prev" = "--json-out" ]; then out="$a"; fi
+			prev="$a"
+		done
+		case "$*" in *OLDHEPH*) echo "error: unexpected argument '--json-out' found" >&2; exit 2 ;; esac
+		if [ -n "$out" ]; then
+			case "$*" in
+			*EARLY*) : > "$out"; echo "fake heph: cannot load the config" >&2; exit 1 ;;
+			*INUSE*)
+				printf '[\\n{"addr":"%s","outcome":"failed","exit_code":null,"selected":true,"hints":[{"kind":"fresh_invocation_id","text":"pick another"}]}\\n]\\n' "$2" > "$out"
+				exit 1
+				;;
+			esac
+			printf '[\\n{"addr":"%s","outcome":"ran","exit_code":0,"selected":true,"hints":[]}\\n]\\n' "$2" > "$out"
+		fi
+		;;
+	esac
+	exit 0
+fi
 if [ "$1" = "tool" ] && [ "$2" = "config-schema" ]; then
 	cat <<'EOF'
 ${JSON.stringify(FAKE_SCHEMA, null, 2)}
@@ -42,6 +119,7 @@ function makeWorkspace(): { dir: string; expectedKeys: string[]; fakeBin?: strin
 	if (!bin) {
 		bin = fakeBin = path.join(dir, 'fake-heph');
 		fs.writeFileSync(bin, FAKE_HEPH, { mode: 0o755 });
+		fs.writeFileSync(path.join(dir, 'fake-targets.json'), JSON.stringify(fakeTargets(bin, dir)));
 		expectedKeys = ['version', 'hephFixtureKey'];
 	}
 
@@ -50,6 +128,11 @@ function makeWorkspace(): { dir: string; expectedKeys: string[]; fakeBin?: strin
 	// several. The fake cannot serve the language server, so it gets neither.
 	if (fakeBin) {
 		fs.writeFileSync(path.join(dir, '.hephconfig'), '');
+		fs.mkdirSync(path.join(dir, 'pay'));
+		fs.writeFileSync(
+			path.join(dir, 'pay', 'pay_test.go'),
+			['package pay', '', 'func TestA(t *testing.T) {', '}', '', '', 'func TestFAIL(t *testing.T) {', '}', ''].join('\n')
+		);
 	} else {
 		fs.writeFileSync(path.join(dir, '.hephconfig'), 'plugins:\n  - builtin: buildfile\n  - builtin: exec\n');
 		fs.mkdirSync(path.join(dir, 'app'));
@@ -66,6 +149,99 @@ function makeWorkspace(): { dir: string; expectedKeys: string[]; fakeBin?: strin
 				'',
 			].join('\n')
 		);
+	}
+	// A real heph with attached targets (the O19 spec: `doc`, `params`,
+	// `attach`) also gets `act/`: a file row for `act/x.sh` and a `Run test`
+	// family bound per `t_<name>()` function. A package of its own, so an
+	// older heph that refuses those keywords still evaluates `app/`.
+	if (!fakeBin) {
+		fs.mkdirSync(path.join(dir, 'act'));
+		fs.writeFileSync(
+			path.join(dir, 'act', 'BUILD'),
+			[
+				'target(',
+				'    name = "t",',
+				'    driver = "exec",',
+				'    entrypoint = True,',
+				'    args = True,',
+				'    doc = "Test file",',
+				'    run = ["sh", "-c", "echo file"],',
+				'    attach = ["*.sh"],',
+				')',
+				'',
+				'target(',
+				'    name = "t_run",',
+				'    driver = "exec",',
+				'    entrypoint = True,',
+				'    args = True,',
+				'    doc = "Run test",',
+				'    params = {"test": heph.core.param()},',
+				'    run = ["sh", "-c", "echo test: ${param:test}"],',
+				'    attach = [heph.core.attach(["*.sh"], pattern = r"^t_([a-z]+)\\(\\)", bind = {"test": "{symbol}"})],',
+				')',
+				'',
+			].join('\n')
+		);
+		fs.writeFileSync(path.join(dir, 'act', 'x.sh'), ['# tests', 't_alpha() {', '}', 't_beta() {', '}', ''].join('\n'));
+
+		// `js/`: a debug row (heph's endpoints) for `js/app.js`, a node
+		// script run from the invocation sandbox under `--inspect-brk`, which
+		// VS Code's built-in js-debug attaches to.
+		fs.appendFileSync(path.join(dir, '.hephconfig'), '  - builtin: bash\n');
+		fs.mkdirSync(path.join(dir, 'js'));
+		fs.writeFileSync(
+			path.join(dir, 'js', 'BUILD'),
+			[
+				'target(',
+				'    name = "dbg",',
+				'    driver = "bash",',
+				'    entrypoint = True,',
+				'    doc = "Debug script",',
+				'    deps = [file("app.js")],',
+				'    run = \'exec node --inspect-brk=${endpoint:debug} "$SRC"\',',
+				'    endpoints = {"debug": heph.core.endpoint(protocol = "v8-inspector", port = 9229)},',
+				'    attach = ["*.js"],',
+				')',
+				'',
+			].join('\n')
+		);
+		fs.writeFileSync(path.join(dir, 'js', 'app.js'), ['const x = 1;', 'console.log("hello", x);', ''].join('\n'));
+
+		// `gopay/`, with $HEPH_TEST_GO_PLUGIN (`<manifest url> <checksum>`, the
+		// go plugin of the heph under test) and `go` on PATH: plugin-go's
+		// `test_debug` row, delve, attached by the Go extension.
+		const goPlugin = process.env.HEPH_TEST_GO_PLUGIN?.trim().split(/\s+/);
+		if (goPlugin) {
+			const [url, checksum] = goPlugin;
+			fs.appendFileSync(
+				path.join(dir, '.hephconfig'),
+				`  - url: ${url}\n` + (checksum ? `    checksum: ${checksum}\n` : '') + '    options:\n      gotool: host\n      dlv: "//@heph/bin:dlv"\n'
+			);
+			const goarch = process.arch === 'x64' ? 'amd64' : process.arch;
+			fs.writeFileSync(
+				path.join(dir, 'BUILD'),
+				`provider_state(provider = "go", variants = {"host": {"goos": "${process.platform}", "goarch": "${goarch}"}})\n`
+			);
+			fs.writeFileSync(path.join(dir, 'go.mod'), 'module example.com/hephtest\n\ngo 1.21\n');
+			fs.mkdirSync(path.join(dir, 'gopay'));
+			fs.writeFileSync(path.join(dir, 'gopay', 'pay.go'), 'package gopay\n\nfunc Add(a, b int) int {\n\treturn a + b\n}\n');
+			fs.writeFileSync(
+				path.join(dir, 'gopay', 'pay_test.go'),
+				[
+					'package gopay',
+					'',
+					'import "testing"',
+					'',
+					'func TestAdd(t *testing.T) {',
+					'\tgot := Add(1, 2)',
+					'\tif got != 3 {',
+					'\t\tt.Fatalf("got %d", got)',
+					'\t}',
+					'}',
+					'',
+				].join('\n')
+			);
+		}
 	}
 	fs.writeFileSync(path.join(dir, 'ci.hephconfig'), '');
 	fs.mkdirSync(path.join(dir, '.vscode'));
@@ -91,6 +267,16 @@ async function main() {
 
 		// .hephconfig completion goes through the Red Hat YAML extension.
 		await runVSCodeCommand(['--install-extension', 'redhat.vscode-yaml'], { reuseMachineInstall: false });
+		// Go debugging attaches through the Go extension. It stays in the
+		// shared test profile, where it would claim `_test.go` files from the
+		// Test Explorer tests, so other runs remove it.
+		if (process.env.HEPH_TEST_GO_PLUGIN) {
+			await runVSCodeCommand(['--install-extension', 'golang.go'], { reuseMachineInstall: false });
+		} else {
+			await runVSCodeCommand(['--uninstall-extension', 'golang.go'], { reuseMachineInstall: false }).catch(
+				() => undefined
+			);
+		}
 
 		const workspace = makeWorkspace();
 
@@ -103,6 +289,7 @@ async function main() {
 				HEPH_TEST_WORKSPACE: workspace.dir,
 				HEPH_TEST_EXPECTED_KEYS: workspace.expectedKeys.join(','),
 				...(workspace.fakeBin ? { HEPH_TEST_FAKE_BIN: workspace.fakeBin } : {}),
+				...(process.env.HEPH_TEST_GO_PLUGIN && !workspace.fakeBin ? { HEPH_TEST_GO: '1' } : {}),
 			},
 		});
 	} catch (err) {
