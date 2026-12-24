@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import { activate as activateV0 } from "./v0/extension";
 import { activate as activateV1 } from "./v1/extension";
+import { startUnlessMainline } from "./nightly";
 import { startTelemetry, stopTelemetry } from "./telemetry";
 
 type Mode = "v0" | "v1";
@@ -10,6 +11,10 @@ function getMode(): Mode {
 }
 
 export function activate(context: vscode.ExtensionContext) {
+  startUnlessMainline(context, () => start(context));
+}
+
+function start(context: vscode.ExtensionContext) {
   const activeMode = getMode();
 
   vscode.commands.executeCommand("setContext", "heph.mode", activeMode);

@@ -32,6 +32,10 @@ To run the extension live: open in VS Code, press F5 (Extension Development Host
 
 `src/extension.ts` reads `heph.mode`, sets the `heph.mode` context key (used by `when` clauses in `package.json` menus), prompts for a reload when the mode changes, and dispatches to `src/v0/extension.ts` or `src/v1/extension.ts`.
 
+### Mainline and nightly
+
+`.github/workflows/nightly.yml` publishes the same code as `hephbuild.heph-nightly`. Both contribute the same commands, so `startUnlessMainline` (`src/nightly.ts`), the first thing `activate` calls, keeps the nightly inactive (nothing registered, no telemetry, a warning) while `hephbuild.heph` is enabled, and starts it when that goes away. `runTest.ts` loads a copy named `heph-nightly` beside the extension, so the whole suite runs with both.
+
 ### Telemetry
 
 `src/telemetry.ts` (both modes) sends anonymous usage events with `posthog-node` (bundled; it needs Node 22.22, hence `engines.vscode` ≥ 1.111, so check the Node of the oldest supported VS Code before upgrading it) into the heph CLI's project (EU, 198613), under the CLI's install ID (`~/.config/heph/telemetry-id`) as `distinct_id` and the CLI's property names (`$os`, `arch`, `version*`); extension events start with `vscode_`. `trackFeature(feature, source)` goes at the entry point of each user action (the command's registration, not the shared code behind it), `trackFeatureOnce(feature)` where the editor asks by itself (LSP middleware). A new command gets one of them, and the README's "Telemetry" section stays true: only names chosen in this repo, never addresses, titles, paths or error text. Off when any of `heph.telemetry.enabled` (application scope, so a workspace cannot turn it back on), `vscode.env.isTelemetryEnabled`, `HEPH_DISABLE_TELEMETRY` or `telemetry.enabled: false` in a `.hephconfig` says so, asked at every capture and, in the client's `fetch`, at every request: the client cannot drop its queue, so after an opt-out it is answered as if delivered. Outside a packaged install (F5, tests) nothing is sent unless `HEPH_TELEMETRY_ENDPOINT` names a loopback URL, which is how `runTest.ts` collects events for `telemetry.test.ts`.

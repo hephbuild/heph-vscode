@@ -7,7 +7,8 @@
 >
 > **For everyday use, install the
 > [mainline heph extension](https://marketplace.visualstudio.com/items?itemName=hephbuild.heph)
-> instead.** Do not enable both at once: they register the same commands.
+> instead.** Only one can run: while both are enabled, this one stays
+> inactive.
 >
 > Found a problem? [Report it](https://github.com/hephbuild/heph-vscode/issues)
 > with the version you have installed.
