@@ -1,0 +1,40 @@
+name: Test
+
+# Type-check, bundle, lint and the test suite in a real VS Code, against the
+# fake heph of src/test/runTest.ts. The `Test` check is required to merge into
+# master (the "master" ruleset): renaming the job means changing it there too.
+#
+# Runs inside the devenv shell, like the other workflows; only the display
+# (xvfb-run) is the runner's. No credentials, so it also works for forks.
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: fallback = true
+      - name: Install devenv.sh
+        run: nix profile add nixpkgs#devenv
+
+      - name: Install deps
+        shell: devenv shell bash -- -e {0}
+        run: npm ci
+
+      # VS Code needs a display; `npm test` compiles, bundles and lints first.
+      - name: Test
+        shell: devenv shell bash -- -e {0}
+        run: |
+          command -v node
+          xvfb-run -a npm test
