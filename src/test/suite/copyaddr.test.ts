@@ -2,7 +2,7 @@ import * as assert from 'assert';
 import * as vscode from 'vscode';
 
 import { isInternal, searchAddresses, targetName } from '../../v1/addrsearch';
-import { addressesFromSymbols, lensSpecs, lensTitle, packageLabel, pickItem } from '../../v1/copyaddr';
+import { LABEL_PAD, addressesFromSymbols, lensSpecs, lensTitle, packageLabel, pickItem } from '../../v1/copyaddr';
 
 function sym(
 	name: string,
@@ -106,6 +106,27 @@ suite('v1 copy target address', () => {
 		);
 	});
 
+	test('search: package segments in order, words within a segment in any', () => {
+		const addr = '//mgmt/go/cmd/stock-api:deploy_us_dev5';
+		for (const q of [
+			'mgmt cmd deploy', 'mgmt dev5 deploy', 'api stock dev5', 'go stock', 'cmd/stock', 'mgmt/stock:dev5',
+			':dev5 deploy', 'deploydev5', 'dev5deploy', 'stock:', 'stock/', 'cmd/ stock', 'mgmt/deploy', addr, '//mgmt/go/cmd/stock-api:dep',
+		]) {
+			assert.deepStrictEqual(search(q, addr), [addr], q);
+		}
+		for (const q of ['deploy mgmt', 'cmd go', 'stock mgmt', 'stock/api', 'deploy:dev5', ':stock', 'cmd:go', 'deploy/', 'dev5:', 'cmd / go', 'stock/mgmt']) {
+			assert.deepStrictEqual(search(q, addr), [], q);
+		}
+		// The call repeats the name: it is no way around the order.
+		assert.deepStrictEqual(searchAddresses([{ addr: '//a/b:x', call: 't(name = "x")' }], 'x a'), []);
+	});
+
+	test('search: root package and arguments', () => {
+		assert.deepStrictEqual(search('bin', '//:bin'), ['//:bin']);
+		assert.deepStrictEqual(search('bin linux', '//a:bin@os=linux', '//a:bin@os=mac'), ['//a:bin@os=linux']);
+		assert.deepStrictEqual(search('//a:b@f=//c:d', '//a:b@f=//c:d'), ['//a:b@f=//c:d']);
+	});
+
 	test('search: the declaring call matches too', () => {
 		const items = [{ addr: '//a:x', call: 'go_library(name = "x")' }, { addr: '//a:y', call: 'tool("y")' }];
 		assert.deepStrictEqual(searchAddresses(items, 'go_library'), [items[0]]);
@@ -119,7 +140,7 @@ suite('v1 copy target address', () => {
 
 	test('picker rows: internal targets are drawn as a (dimmed) description', () => {
 		const pub = pickItem({ addr: '//a:x', call: 'f()' });
-		assert.deepStrictEqual([pub.label, pub.description, pub.alwaysShow], ['//a:x', 'f()', true]);
+		assert.deepStrictEqual([pub.label, pub.description, pub.alwaysShow], [`${LABEL_PAD}//a:x`, 'f()', true]);
 		const internal = pickItem({ addr: '//a:_x', call: 'f()' });
 		assert.deepStrictEqual([internal.label, internal.description, internal.addr], ['', '//a:_x  f()', '//a:_x']);
 		assert.strictEqual(pickItem({ addr: '//a:_x' }).description, '//a:_x');

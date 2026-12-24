@@ -138,16 +138,22 @@ function isPackageTargetsResult(v: unknown): v is PackageTargetsResult {
   );
 }
 
+// An en space. The zero-width space before it keeps VS Code from trimming it
+// when matching, which would shift the highlights by a character.
+export const LABEL_PAD = "\u200b\u2002";
+
 interface AddrPick extends vscode.QuickPickItem, AddrItem {}
 
 // A picker row. VS Code has no colour for a row, but draws descriptions
-// dimmed (until the row is focused), so an internal target is all
-// description. `alwaysShow` turns VS Code's own filter off: what is listed is
-// `searchAddresses`'s to decide.
+// dimmed (until the row is focused; hardly at all in light themes), so an
+// internal target is all description. A description starts half an em in, so
+// the other rows start with `LABEL_PAD`, as wide, to line up. `alwaysShow`
+// turns VS Code's own filter off: what is listed is `searchAddresses`'s to
+// decide.
 export function pickItem({ addr, call }: AddrItem): AddrPick {
   const row = isInternal(addr)
     ? { label: "", description: call ? `${addr}  ${call}` : addr }
-    : { label: addr, description: call };
+    : { label: LABEL_PAD + addr, description: call };
   return { ...row, addr, call, alwaysShow: true };
 }
 

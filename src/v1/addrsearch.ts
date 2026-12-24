@@ -60,51 +60,139 @@ function wordPieces(term: string, name: string): number | undefined {
   return ends.size ? Math.min(...ends.values()) : undefined;
 }
 
-// How well one term matches, 0 the best; undefined when it does not.
-function termRank(term: string, item: AddrItem): number | undefined {
-  const addr = item.addr.toLowerCase();
-  const name = targetName(item.addr);
+// Whether `piece` (lowercase) is in `name` where a word starts.
+function startsWord(piece: string, name: string): boolean {
   const lower = name.toLowerCase();
-  if (term === lower || term === addr) {
+  for (let at = lower.indexOf(piece); at >= 0; at = lower.indexOf(piece, at + 1)) {
+    if (wordStart(name, at)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// `wordPieces` with the pieces in any order (`dev5deploy` for `deploy_dev5`),
+// of two characters or more: single letters would match nearly anything.
+function shuffledPieces(term: string, name: string): number | undefined {
+  // By length of the term's start: the fewest pieces that make it.
+  const fewest = [0];
+  for (let end = 1; end <= term.length; end++) {
+    fewest[end] = Infinity;
+    for (let start = 0; start <= end - 2; start++) {
+      if (fewest[start] + 1 < fewest[end] && startsWord(term.slice(start, end), name)) {
+        fewest[end] = fewest[start] + 1;
+      }
+    }
+  }
+  return fewest[term.length] === Infinity ? undefined : fewest[term.length];
+}
+
+// How well a term matches one segment, from 0, the best, to under 5;
+// undefined when it does not.
+function segmentRank(term: string, segment: string): number | undefined {
+  const lower = segment.toLowerCase();
+  if (term === lower) {
     return 0;
   }
   if (lower.startsWith(term)) {
     return 1;
   }
-  let at = lower.indexOf(term);
-  if (at >= 0) {
-    for (; at >= 0; at = lower.indexOf(term, at + 1)) {
-      if (wordStart(name, at)) {
-        return 2;
-      }
-    }
-    return 3;
+  if (lower.includes(term)) {
+    return startsWord(term, segment) ? 2 : 3;
   }
-  const pieces = wordPieces(term, name);
+  // Fewer pieces first, in order before shuffled.
+  const pieces = wordPieces(term, segment);
   if (pieces !== undefined) {
-    // Fewer pieces first, all of them ahead of the next kind of match.
-    return 5 - 1 / pieces;
+    return 4.5 - 0.5 / pieces;
   }
-  if (addr.includes(term)) {
-    return 5;
-  }
-  return item.call?.toLowerCase().includes(term) ? 6 : undefined;
+  const shuffled = shuffledPieces(term, segment);
+  return shuffled === undefined ? undefined : 5 - 0.5 / shuffled;
 }
 
-// The items matching every whitespace-separated term of `query`, in any
-// order, best first. At equal rank internal targets come last, then the
-// given order holds; an empty query lists everything that way.
-export function searchAddresses<T extends AddrItem>(items: readonly T[], query: string): T[] {
-  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
-  const hits: { item: T; rank: number; internal: number }[] = [];
-  for (const item of items) {
-    let rank = 0;
-    for (const term of terms) {
-      rank += termRank(term, item) ?? Infinity;
-    }
-    if (rank !== Infinity) {
-      hits.push({ item, rank, internal: isInternal(item.addr) ? 1 : 0 });
-    }
+interface Term {
+  text: string;
+  // After a `/` or `:`: in a later segment than the term before, not the same
+  // one. Not always the next one, so `cmd/api` finds `cmd/internal/api`.
+  later: boolean;
+  // After a `:`: in the target's name.
+  name: boolean;
+  // Before a `/` or `:`: in the package, a segment having to follow.
+  pkg: boolean;
+}
+
+function parseQuery(query: string): Term[] {
+  const terms: Term[] = [];
+  for (const [, sep, text, after] of query.matchAll(/([\s/:]*)([^\s/:]+)(?=([\s/:]*))/g)) {
+    terms.push({
+      text,
+      later: terms.length > 0 && /[/:]/.test(sep),
+      name: sep.includes(":"),
+      pkg: /[/:]/.test(after),
+    });
   }
-  return hits.sort((a, b) => a.rank - b.rank || a.internal - b.internal).map((h) => h.item);
+  return terms;
+}
+
+// How well the terms match an address, 0 the best, Infinity when they do not.
+// The address is a list of segments, the package's and then the name; terms
+// match segments in that order, several to a segment in any order.
+function rank(terms: Term[], item: AddrItem): number {
+  const colon = item.addr.indexOf(":");
+  const segments = item.addr.slice(0, colon).split("/").filter(Boolean);
+  const last = segments.length;
+  const name = targetName(item.addr);
+  // The name with its `@k=v` arguments.
+  const full = item.addr.slice(colon + 1).toLowerCase();
+  const call = item.call?.toLowerCase();
+
+  const rankAt = (term: Term, i: number): number => {
+    if (i === last) {
+      if (term.pkg) {
+        return Infinity;
+      }
+      return segmentRank(term.text, name) ?? (full.includes(term.text) ? 5 : Infinity);
+    }
+    // Any package match is behind every match of the name: targets listed
+    // together mostly share their package.
+    return term.name ? Infinity : 6 + (segmentRank(term.text, segments[i]) ?? Infinity) / 10;
+  };
+
+  // By segment: the best total with the latest term matched there.
+  let best: number[] = new Array(last + 1).fill(Infinity);
+  best[0] = 0;
+  for (const term of terms) {
+    const ranks = best.map((_, i) => rankAt(term, i));
+    if (ranks.every((r) => r === Infinity)) {
+      // Not in the address: the declaring call has no place in the order.
+      if (term.name || term.pkg || !call?.includes(term.text)) {
+        return Infinity;
+      }
+      best = best.map((b) => b + 7);
+      continue;
+    }
+    let before = Infinity;
+    best = best.map((b, i) => {
+      const from = term.later ? before : Math.min(before, b);
+      before = Math.min(before, b);
+      return from + ranks[i];
+    });
+  }
+  return Math.min(...best);
+}
+
+// The items matching every term of `query`, best first. At equal rank
+// internal targets come last, then the given order holds; an empty query
+// lists everything that way.
+export function searchAddresses<T extends AddrItem>(items: readonly T[], query: string): T[] {
+  const text = query.trim().toLowerCase();
+  const terms = parseQuery(text);
+  return items
+    .map((item) => ({
+      item,
+      rank: text === item.addr.toLowerCase() ? 0 : rank(terms, item),
+      internal: isInternal(item.addr) ? 1 : 0,
+    }))
+    .filter((h) => h.rank !== Infinity)
+    .sort((a, b) => a.rank - b.rank || a.internal - b.internal)
+    .map((h) => h.item);
 }
