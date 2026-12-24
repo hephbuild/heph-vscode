@@ -17,6 +17,7 @@ import { RowRunner } from "./runner";
 import { RunCommands } from "./runui";
 import { HephTests } from "./testing";
 import { SessionsView, trackWindowFocus } from "./sessions";
+import { ConfigFiles, VersionTracker, askVersion } from "./version";
 import { menuOrCommand, trackFeature } from "../telemetry";
 
 export function activate(context: vscode.ExtensionContext) {
@@ -78,11 +79,38 @@ export function activate(context: vscode.ExtensionContext) {
     void reportFailure("heph: failed to start language server", err);
   });
 
-  const configSchema = new ConfigSchemaProvider(output);
-  context.subscriptions.push(configSchema);
+  const configFiles = new ConfigFiles();
+  const configSchema = new ConfigSchemaProvider(output, configFiles);
+  context.subscriptions.push(configFiles, configSchema);
   void configSchema.register(context).catch((err) => {
     output.appendLine(`heph: failed to register the .hephconfig schema: ${err}`);
   });
+
+  // Another heph (a moved pin, another `heph.bin1`): nothing the old one
+  // answered is kept. The rest of the views ask again when the server starts.
+  // Runs in progress go on, with the heph they started with.
+  const version = new VersionTracker(
+    askVersion,
+    (now, before) => {
+      output.appendLine(`heph: ${before?.version ?? "no version"} → ${now.version} (${now.bin}): restarting`);
+      store.clear();
+      configSchema.refreshAll();
+      lsp.restart().then(
+        () => vscode.window.setStatusBarMessage(`heph: now ${now.version}, language server restarted`, 5000),
+        (err) => reportFailure("heph: failed to restart language server", err)
+      );
+    },
+    (err) => output.appendLine(`heph: ${err instanceof Error ? err.message : err}`)
+  );
+  void version.check();
+  context.subscriptions.push(
+    configFiles.onDidChange(() => void version.check()),
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration("heph.bin1")) {
+        void version.check();
+      }
+    })
+  );
 
   context.subscriptions.push(
     vscode.commands.registerCommand("heph.v1.lsp.restart", async () => {

@@ -394,6 +394,8 @@ export class CopyAddressCodeLens implements vscode.CodeLensProvider, vscode.Disp
         }
       }),
       activity.onDidChangePaused(() => this.changed.fire()),
+      // A restarted server may be another heph.
+      lsp.onDidStart(() => this.changed.fire()),
     ];
   }
 

@@ -65,6 +65,10 @@ export class HephTests implements vscode.Disposable {
           this.update(uri, targets);
         }
       }),
+      store.onDidClear(() => {
+        this.controller.items.replace([]);
+        this.resolveOpen();
+      }),
       // Visible editors are asked for by the title buttons (runui.ts), and
       // refreshes invalidate: both reach `onDidResolve`.
     ];

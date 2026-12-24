@@ -8,14 +8,15 @@ import { gunzipSync } from 'zlib';
 import { downloadAndUnzipVSCode, runTests, runVSCodeCommand } from '@vscode/test-electron';
 
 // A stand-in for heph1 that knows `tool config-schema`, `inspect file --json`
-// (rows for pay/pay_test.go, none elsewhere) and `run` (logs its argv to
+// (rows for pay/pay_test.go, none elsewhere; logs the path to inspects.log),
+// `version` (what fake-version beside it says) and `run` (logs its argv to
 // runs.log beside itself; exits 3 when an argument says FAIL; with
 // `--prepare`, prints a `PrepareEntry` for the `--endpoint`s and
 // `--invocation` it was given, every endpoint labelled `dap`; otherwise
 // writes an entrypoint record to `--json-out`: `ran`, or for an argument
 // saying INUSE a `failed` one with a `fresh_invocation_id` hint, an empty
 // file and exit 1 for EARLY, and exit 2 without opening it for OLDHEPH). Anything else
-// (e.g. the language server's `tool build-lsp`) fails, which the extension
+// (e.g. the language server's `tool build-lsp`, logged to lsp-starts.log) fails, which the extension
 // reports and otherwise ignores: rows then come from `inspect file`, and no
 // lens is served.
 const FAKE_SCHEMA = {
@@ -52,7 +53,15 @@ function fakeTargets(bin: string, root: string) {
 }
 
 const FAKE_HEPH = `#!/bin/sh
+if [ "$1" = "version" ]; then
+	cat "$(dirname "$0")/fake-version"
+	exit 0
+fi
+if [ "$1" = "tool" ] && [ "$2" = "build-lsp" ]; then
+	echo start >> "$(dirname "$0")/lsp-starts.log"
+fi
 if [ "$1" = "inspect" ] && [ "$2" = "file" ]; then
+	echo "$3" >> "$(dirname "$0")/inspects.log"
 	case "$3" in
 	*pay/pay_test.go)
 		cat "$(dirname "$0")/fake-targets.json"
@@ -122,6 +131,7 @@ function makeWorkspace(): { dir: string; expectedKeys: string[]; fakeBin?: strin
 	if (!bin) {
 		bin = fakeBin = path.join(dir, 'fake-heph');
 		fs.writeFileSync(bin, FAKE_HEPH, { mode: 0o755 });
+		fs.writeFileSync(path.join(dir, 'fake-version'), 'v1.0.0\n');
 		fs.writeFileSync(path.join(dir, 'fake-targets.json'), JSON.stringify(fakeTargets(bin, dir)));
 		expectedKeys = ['version', 'hephFixtureKey'];
 	}
