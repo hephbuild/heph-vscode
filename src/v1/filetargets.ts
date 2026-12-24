@@ -192,8 +192,12 @@ export class FileTargetsStore implements vscode.Disposable {
   }
 
   private async fetch(doc: vscode.TextDocument, token: vscode.CancellationToken, entry: Entry): Promise<FileTargets> {
-    // A starting server is waited for (the request queues behind the
-    // start) rather than answered by the CLI and asked again once it runs.
+    // A starting server is waited for rather than answered by the CLI and
+    // asked again once it runs.
+    await this.lsp.settled();
+    if (token.isCancellationRequested) {
+      throw new vscode.CancellationError();
+    }
     let client: LanguageClient | undefined;
     try {
       client = this.serverLacksMethod ? undefined : this.lsp.requestClient();

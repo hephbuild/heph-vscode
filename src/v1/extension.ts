@@ -58,7 +58,12 @@ export function activate(context: vscode.ExtensionContext) {
     }
   };
 
-  // Before the start, so they see its `onDidStart`.
+  // Started first, so that what is asked for below waits for it; its
+  // `onDidStart` cannot fire before they listen.
+  void lsp.start().catch((err) => {
+    void reportFailure("heph: failed to start language server", err);
+  });
+
   const store = new FileTargetsStore(lsp, activity, output);
   const runner = new RowRunner(context.workspaceState, output);
   context.subscriptions.push(
@@ -76,10 +81,6 @@ export function activate(context: vscode.ExtensionContext) {
     new SessionsView(lsp, output),
     trackWindowFocus(lsp)
   );
-
-  void lsp.start().catch((err) => {
-    void reportFailure("heph: failed to start language server", err);
-  });
 
   const inspect = new InspectView(activity);
   context.subscriptions.push(inspect);

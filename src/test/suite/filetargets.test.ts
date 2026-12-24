@@ -3,6 +3,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 
+import { HephActivity } from '../../v1/activity';
+import { FileTargetsStore } from '../../v1/filetargets';
+import { HephLanguageClient } from '../../v1/lsp';
 import { declinesRunAll } from '../../v1/testing';
 
 // Against the fake heph only: it has no language server, so there are no
@@ -24,6 +27,77 @@ async function waitFor<T>(get: () => Promise<T>, ok: (v: T) => boolean, timeoutM
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type JsonRow = any;
+
+suite('v1 rows while the language server starts', () => {
+	// The server is there only once `start` is called; the CLI, asked too
+	// early, would log the path to inspects.log.
+	const setup = () => {
+		const none = new vscode.EventEmitter<never>().event;
+		let start!: () => void;
+		let client: object | undefined;
+		const settled = new Promise<void>((resolve) => {
+			start = () => {
+				client = {
+					code2ProtocolConverter: { asUri: String },
+					sendRequest: async () => ({ rows: [], skipped: [] }),
+				};
+				resolve();
+			};
+		});
+		const lsp = {
+			onDidStart: none,
+			onDidRefreshLenses: none,
+			settled: () => settled,
+			runningClient: () => client,
+			requestClient: () => {
+				if (!client) {
+					throw new Error('not running');
+				}
+				return client;
+			},
+		} as unknown as HephLanguageClient;
+		const activity = {
+			paused: false,
+			track: (_: string, opts: { token: vscode.CancellationToken }, run: (t: vscode.CancellationToken) => unknown) => run(opts.token),
+		} as unknown as HephActivity;
+		const output = { appendLine: () => undefined } as unknown as vscode.OutputChannel;
+		return { store: new FileTargetsStore(lsp, activity, output), start };
+	};
+	const open = () => vscode.workspace.openTextDocument(path.join(workspaceDir!, '.hephconfig'));
+	const inspects = () => {
+		const log = path.join(workspaceDir!, 'inspects.log');
+		return fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter((l) => l === '.hephconfig').length : 0;
+	};
+
+	test('are asked of the server once it runs, not of the CLI', async () => {
+		const doc = await open();
+		// The extension's own store may ask the fake's CLI about the file.
+		await new Promise((resolve) => setTimeout(resolve, 500));
+		const before = inspects();
+		const { store, start } = setup();
+		let done = false;
+		const rows = store.get(doc, { auto: true }).then((r) => {
+			done = true;
+			return r;
+		});
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		assert.strictEqual(done, false, 'waits for the start');
+		start();
+		assert.deepStrictEqual((await rows)?.rows, []);
+		assert.strictEqual(inspects(), before);
+		store.dispose();
+	});
+
+	test('are not asked for at all when dropped before it runs', async () => {
+		const doc = await open();
+		const { store, start } = setup();
+		const rows = store.get(doc, { auto: true });
+		store.invalidate();
+		start();
+		assert.strictEqual(await rows, undefined);
+		store.dispose();
+	});
+});
 
 suite('v1 heph.run and the Test Explorer (fake heph)', function () {
 	this.timeout(60_000);
