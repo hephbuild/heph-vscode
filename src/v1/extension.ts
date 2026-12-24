@@ -6,12 +6,14 @@ import {
   COMMAND as COPY_TARGET_ADDRESS,
   COPY_COMMAND,
   CopyAddressCodeLens,
-  CopyTargetAddress,
+  INSPECT_COMMAND,
   LENS,
   PICK_COMMAND,
+  TargetPicker,
   copyAddress,
 } from "./copyaddr";
 import { HephActivity, STATUS_BAR, TOGGLE_COMMAND } from "./activity";
+import { InspectView } from "./inspect";
 import { FileTargetsStore } from "./filetargets";
 import { RowRunner } from "./runner";
 import { RunCommands } from "./runui";
@@ -56,7 +58,12 @@ export function activate(context: vscode.ExtensionContext) {
     }
   };
 
-  // Before the start, so they see its `onDidStart`.
+  // Started first, so that what is asked for below waits for it; its
+  // `onDidStart` cannot fire before they listen.
+  void lsp.start().catch((err) => {
+    void reportFailure("heph: failed to start language server", err);
+  });
+
   const store = new FileTargetsStore(lsp, activity, output);
   const runner = new RowRunner(context.workspaceState, output);
   context.subscriptions.push(
@@ -75,9 +82,8 @@ export function activate(context: vscode.ExtensionContext) {
     trackWindowFocus(lsp)
   );
 
-  void lsp.start().catch((err) => {
-    void reportFailure("heph: failed to start language server", err);
-  });
+  const inspect = new InspectView(activity);
+  context.subscriptions.push(inspect);
 
   const configFiles = new ConfigFiles();
   const configSchema = new ConfigSchemaProvider(output, configFiles);
@@ -94,6 +100,7 @@ export function activate(context: vscode.ExtensionContext) {
     (now, before) => {
       output.appendLine(`heph: ${before?.version ?? "no version"} → ${now.version} (${now.bin}): restarting`);
       store.clear();
+      inspect.refreshAll();
       configSchema.refreshAll();
       lsp.restart().then(
         () => vscode.window.setStatusBarMessage(`heph: now ${now.version}, language server restarted`, 5000),
@@ -124,13 +131,23 @@ export function activate(context: vscode.ExtensionContext) {
     })
   );
 
-  const copyTargetAddress = new CopyTargetAddress(lsp, activity, reportFailure);
+  const picker = new TargetPicker(
+    lsp,
+    activity,
+    output,
+    (addr, cwd, from) => inspect.inspect(addr, cwd, from),
+    reportFailure
+  );
   context.subscriptions.push(
     vscode.commands.registerCommand(COPY_TARGET_ADDRESS, (uri?: vscode.Uri, from?: unknown) => {
       // The explorer also passes its selection, an array; our own lens says so.
       const menu = Array.isArray(from) ? "explorer_menu" : from === LENS ? "lens" : "editor_menu";
       trackFeature("copy_target_address", menuOrCommand(uri, menu));
-      return copyTargetAddress.run(uri);
+      return picker.run("copy", uri);
+    }),
+    vscode.commands.registerCommand(INSPECT_COMMAND, (uri?: vscode.Uri) => {
+      trackFeature("pick_inspect_target", menuOrCommand(uri, "menu"));
+      return picker.run("inspect", uri);
     }),
     vscode.commands.registerCommand(COPY_COMMAND, (addr: string) => {
       trackFeature("copy_address", "lens");
@@ -138,7 +155,7 @@ export function activate(context: vscode.ExtensionContext) {
     }),
     vscode.commands.registerCommand(PICK_COMMAND, (items: AddrItem[]) => {
       trackFeature("pick_address", "lens");
-      return copyTargetAddress.pickFrom(items);
+      return picker.pickFrom(items);
     })
   );
 

@@ -1,8 +1,11 @@
 import * as assert from 'assert';
 import * as vscode from 'vscode';
 
-import { isInternal, searchAddresses, targetName } from '../../v1/addrsearch';
-import { LABEL_PAD, addressesFromSymbols, lensSpecs, lensTitle, packageLabel, pickItem } from '../../v1/copyaddr';
+import { isInternal, packageLabel, searchAddresses, targetName } from '../../v1/addrsearch';
+import {
+	LABEL_PAD, addressesFromSymbols, compactCall, isCallLabel, lensSpecs, lensTitle, pickItem, pickRows,
+} from '../../v1/copyaddr';
+import { PackageTargets, QueryRows, queryTitles, rowTitles } from '../../v1/titles';
 
 function sym(
 	name: string,
@@ -42,6 +45,65 @@ suite('v1 copy target address', () => {
 			{ addr: '//pkg:lib', call: 'go_library(name = "lib")' },
 			{ addr: '//pkg:lib_test', call: 'go_library(name = "lib")' },
 		]);
+	});
+
+	test('a call as heph labels it', () => {
+		assert.strictEqual(compactCall('target(\n    name = "a",\n    deps = [\n        ":b",\n    ],\n)'), 'target(name = "a", deps = [":b"])');
+		const long = compactCall(`target(name = "${'x'.repeat(80)}")`);
+		assert.strictEqual([...long].length, 60);
+		assert.ok(long.endsWith('…'));
+	});
+
+	test('a symbol detail is the call or the doc title', () => {
+		const src = 'target(\n    name = "a",\n    driver = "exec",\n)';
+		assert.ok(isCallLabel('target(name = "a", driver = "exec")', src));
+		assert.ok(isCallLabel('target(name = "a", dri…', src));
+		for (const title of ['Build the app', 'target', 'target(name) explained', 'More…']) {
+			assert.ok(!isCallLabel(title, src), title);
+		}
+		const read = (detail: string, textAt?: () => string) =>
+			addressesFromSymbols([sym('//a:a', vscode.SymbolKind.Object, 0, detail)], textAt);
+		const call = 'target(name = "a", driver = "exec")';
+		assert.deepStrictEqual(read('Build the app', () => src), [{ addr: '//a:a', title: 'Build the app', call }]);
+		assert.deepStrictEqual(read(call, () => src), [{ addr: '//a:a', call }]);
+		// Without the text (the buffer moved on), by its looks.
+		assert.deepStrictEqual(read('Build the app'), [{ addr: '//a:a', title: 'Build the app', call: undefined }]);
+		assert.deepStrictEqual(read(call), [{ addr: '//a:a', call }]);
+	});
+
+	test('titles of targets that share a call, or that no call placed', () => {
+		const child = sym('//a:x', vscode.SymbolKind.Object, 0, 'Run x');
+		assert.deepStrictEqual(addressesFromSymbols([sym('many()', vscode.SymbolKind.Function, 0, '1 targets', [child])]), [
+			{ addr: '//a:x', title: 'Run x', call: 'many()' },
+		]);
+	});
+
+	test('titles from heph/packageTargets', () => {
+		const answer = PackageTargets.parse({
+			package: 'gen/x',
+			targets: ['//gen/x:seed', '//gen/x:plain'],
+			rows: [
+				{ addr: '//gen/x:seed', title: 'Seed the db', doc: 'Takes a minute.', later: 1 },
+				// No doc: the title is the name.
+				{ addr: '//gen/x:plain', title: 'plain', doc: null },
+			],
+		});
+		assert.deepStrictEqual([...rowTitles(answer.rows!)], [['//gen/x:seed', 'Seed the db']]);
+		// An older heph, and rows that cannot be read: the addresses still list.
+		const old = { package: 'a', targets: ['//a:x'] };
+		assert.strictEqual(PackageTargets.parse(old).rows, undefined);
+		assert.deepStrictEqual(PackageTargets.parse({ ...old, rows: [{ addr: 1 }] }).targets, ['//a:x']);
+		assert.ok(!PackageTargets.safeParse({ package: 'a', targets: [1] }).success);
+	});
+
+	test('titles from heph query', () => {
+		const rows = QueryRows.parse([
+			{ addr: '//a:x', doc: { title: 'Run x', body: '' } },
+			{ addr: '//a:y', doc: null },
+			{ addr: '//a:z', doc: { title: '', body: 'b' } },
+		]);
+		assert.deepStrictEqual([...queryTitles(rows)], [['//a:x', 'Run x']]);
+		assert.ok(!QueryRows.safeParse({ error: 1 }).success);
 	});
 
 	test('an empty or missing answer lists nothing', () => {
@@ -132,6 +194,18 @@ suite('v1 copy target address', () => {
 		assert.deepStrictEqual(searchAddresses(items, 'go_library'), [items[0]]);
 	});
 
+	test('search: the doc title matches, behind the address and before the call', () => {
+		const items = [
+			{ addr: '//a:x', call: 'greet()' },
+			{ addr: '//a:y', title: 'Greet the user' },
+			{ addr: '//greet:z' },
+			{ addr: '//a:greet' },
+		];
+		assert.deepStrictEqual(searchAddresses(items, 'greet').map((i) => i.addr), ['//a:greet', '//greet:z', '//a:y', '//a:x']);
+		assert.deepStrictEqual(searchAddresses(items, 'user y').map((i) => i.addr), ['//a:y']);
+		assert.deepStrictEqual(searchAddresses(items, ':user'), []);
+	});
+
 	test('search: internal targets always last, but found', () => {
 		assert.deepStrictEqual(search('', '//a:_x', '//a:z', '//a:b'), ['//a:z', '//a:b', '//a:_x']);
 		assert.deepStrictEqual(search('gen', '//a:_gen', '//a:run_gen'), ['//a:run_gen', '//a:_gen']);
@@ -142,9 +216,28 @@ suite('v1 copy target address', () => {
 
 	test('picker rows: internal targets are drawn as a (dimmed) description', () => {
 		const pub = pickItem({ addr: '//a:x', call: 'f()' });
-		assert.deepStrictEqual([pub.label, pub.description, pub.alwaysShow], [`${LABEL_PAD}//a:x`, 'f()', true]);
+		assert.deepStrictEqual([pub.label, pub.description, pub.alwaysShow], [`${LABEL_PAD}//a:x`, undefined, true]);
 		const internal = pickItem({ addr: '//a:_x', call: 'f()' });
-		assert.deepStrictEqual([internal.label, internal.description, internal.addr], ['', '//a:_x  f()', '//a:_x']);
+		assert.deepStrictEqual([internal.label, internal.description, internal.addr], ['', '//a:_x', '//a:_x']);
 		assert.strictEqual(pickItem({ addr: '//a:_x' }).description, '//a:_x');
+		assert.strictEqual(pub.detail, undefined);
+	});
+
+	test('picker rows: the doc title above the address, a button on each', () => {
+		const pub = pickItem({ addr: '//a:x', title: 'Run x', call: 'f()' });
+		assert.deepStrictEqual([pub.label, pub.description, pub.detail], [`${LABEL_PAD}Run x`, undefined, `${LABEL_PAD}//a:x`]);
+		assert.strictEqual(pub.buttons?.length, 1);
+		const internal = pickItem({ addr: '//a:_x', title: 'Gen', call: 'f()' });
+		assert.deepStrictEqual([internal.label, internal.description, internal.detail], ['', 'Gen', `${LABEL_PAD}//a:_x`]);
+	});
+
+	test('picker rows: where targets come from, once per run of the same', () => {
+		const picks = [
+			{ addr: '//a:v' }, { addr: '//a:w', call: 'f()' }, { addr: '//a:x', call: 'f()' }, { addr: '//a:y', call: 'g()' }, { addr: '//a:z' },
+		].map(pickItem);
+		assert.deepStrictEqual(
+			pickRows(picks).map((r) => (r.kind === vscode.QuickPickItemKind.Separator ? `-- ${r.label}` : r.label.replace(LABEL_PAD, ''))),
+			['//a:v', '-- f()', '//a:w', '//a:x', '-- g()', '//a:y', '-- ', '//a:z']
+		);
 	});
 });

@@ -303,6 +303,12 @@ export class HephLanguageClient {
     return this.client?.isRunning() ? this.client : undefined;
   }
 
+  // Once any start, stop or restart in progress is over, however it went:
+  // only then does a missing client mean that there is no server.
+  settled(): Promise<void> {
+    return this.pending;
+  }
+
   start(): Promise<void> {
     return this.enqueue(() => this.doStart());
   }

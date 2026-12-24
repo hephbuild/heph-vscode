@@ -51,6 +51,10 @@
         "title": "heph: copy target address"
       },
       {
+        "command": "heph.v1.inspectTarget",
+        "title": "heph: inspect target"
+      },
+      {
         "command": "heph.v1.autoFetch.toggle",
         "title": "heph: pause/resume automatic target listing"
       },
@@ -265,6 +269,10 @@
           "when": "heph.mode == 'v1'"
         },
         {
+          "command": "heph.v1.inspectTarget",
+          "when": "heph.mode == 'v1'"
+        },
+        {
           "command": "heph.v1.autoFetch.toggle",
           "when": "heph.mode == 'v1'"
         },
@@ -407,6 +415,7 @@
     "@vscode/test-electron": "^3.1.0",
     "eslint": "^9.0.0",
     "glob": "^11.0.3",
+    "js-yaml": "^4.3.3",
     "mocha": "^11.7.6",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.46.4",
@@ -415,6 +424,7 @@
   "dependencies": {
     "lru-cache": "^11.2.2",
     "posthog-node": "^6.13.5",
-    "vscode-languageclient": "^9.0.1"
+    "vscode-languageclient": "^9.0.1",
+    "zod": "^4.6.7"
   }
 }

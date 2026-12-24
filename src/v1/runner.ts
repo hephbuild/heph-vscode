@@ -21,6 +21,7 @@ import {
   runKey,
   withHeader,
 } from "./rows";
+import { z } from "zod";
 import { canTellListening, freePorts, waitUntilReady } from "./ports";
 
 // Runs what a button says (`heph.run`), by the rules its row comes with:
@@ -114,6 +115,13 @@ interface Running {
   done: Promise<number | undefined>;
   stop(): void;
 }
+
+// The debug adapter protocol's `exited`: the debuggee's exit code.
+const ExitedEvent = z.object({
+  type: z.literal("event"),
+  event: z.literal("exited"),
+  body: z.object({ exitCode: z.number() }),
+});
 
 export class RowRunner implements vscode.Disposable, vscode.DebugAdapterDescriptorFactory {
   private readonly running = new Map<string, Running>();
@@ -417,9 +425,10 @@ export class RowRunner implements vscode.Disposable, vscode.DebugAdapterDescript
         createDebugAdapterTracker: (s) =>
           s.configuration.hephRunId === runId
             ? {
-                onDidSendMessage: (m: { type?: string; event?: string; body?: { exitCode?: unknown } }) => {
-                  if (m.type === "event" && m.event === "exited" && typeof m.body?.exitCode === "number") {
-                    a.debuggeeExit = m.body.exitCode;
+                onDidSendMessage: (m: unknown) => {
+                  const exited = ExitedEvent.safeParse(m).data;
+                  if (exited) {
+                    a.debuggeeExit = exited.body.exitCode;
                   }
                 },
               }

@@ -1,8 +1,10 @@
 import * as vscode from "vscode";
 import { spawn } from "child_process";
 import path = require("path");
+import { z } from "zod";
 import { ErrorCodes, ResponseError } from "vscode-languageclient/node";
 import { bin } from "./bin";
+import { listOf } from "./schema";
 import { trackFeature, trackFeatureOnce } from "../telemetry";
 import { HephLanguageClient } from "./lsp";
 
@@ -30,26 +32,31 @@ const WINDOW_FOCUS = "heph/windowFocus";
 const LIVE_MS = 1000;
 const IDLE_MS = 5000;
 
-export interface SessionProgress {
-  done: number;
-  total: number | null;
-  total_complete: boolean;
-  running_ops: number;
-  failed: number;
-}
-
-export interface SessionRow {
-  id: string;
-  argv: string[];
-  cwd?: string | null;
+// A row of `heph session list --json`. Only what the view cannot do without is
+// required; anything else that does not fit counts as unset.
+const SessionRowSchema = z.object({
+  id: z.string(),
+  argv: z.array(z.string()),
   // running, waiting, quiet, ok, failed, lost, unknown (additive).
-  state: string;
-  started_unix_ms?: number;
-  exit_code?: number | null;
-  panicked?: boolean;
-  progress?: SessionProgress | null;
-  now?: string | null;
-}
+  state: z.string(),
+  cwd: z.string().nullish().catch(undefined),
+  started_unix_ms: z.number().nullish().catch(undefined),
+  exit_code: z.number().nullish().catch(undefined),
+  panicked: z.boolean().nullish().catch(undefined),
+  progress: z
+    .object({
+      done: z.number(),
+      total: z.number().nullable(),
+      total_complete: z.boolean(),
+      running_ops: z.number(),
+      failed: z.number(),
+    })
+    .nullish()
+    .catch(undefined),
+  now: z.string().nullish().catch(undefined),
+});
+
+export type SessionRow = z.infer<typeof SessionRowSchema>;
 
 const LIVE_STATES = new Set(["running", "waiting", "quiet"]);
 
@@ -58,17 +65,7 @@ export function isLive(s: SessionRow): boolean {
 }
 
 export function parseSessions(v: unknown): SessionRow[] | undefined {
-  if (!Array.isArray(v)) {
-    return undefined;
-  }
-  return v.filter(
-    (s): s is SessionRow =>
-      typeof s === "object" &&
-      s !== null &&
-      typeof (s as SessionRow).id === "string" &&
-      typeof (s as SessionRow).state === "string" &&
-      Array.isArray((s as SessionRow).argv)
-  );
+  return listOf(SessionRowSchema).safeParse(v).data;
 }
 
 // The view's order: live sessions first, then ended ones, newest first in
