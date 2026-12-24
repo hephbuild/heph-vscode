@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 import { randomUUID } from "crypto";
+import { z } from "zod";
 import {
   DocumentSymbol,
   DocumentSymbolRequest,
@@ -14,7 +15,7 @@ import { HephLanguageClient } from "./lsp";
 import { HephActivity } from "./activity";
 import { AddrItem, isInternal, packageLabel, searchAddresses } from "./addrsearch";
 import { folderOf } from "./cli";
-import { packageTitles } from "./titles";
+import { PackageTargets, packageTitles, rowTitles } from "./titles";
 
 // `heph: copy target address`: a searchable list of target addresses, the
 // chosen one copied to the clipboard; `heph: inspect target` is the same list,
@@ -27,8 +28,8 @@ import { packageTitles } from "./titles";
 // - any other file or folder lists its package's targets, from every
 //   provider, including packages with no BUILD file, from
 //   `heph/packageTargets`. The server works out the package from the URI,
-//   since the workspace folder may be a subdirectory of the repo. It gives no
-//   docs: `heph query` does (titles.ts).
+//   since the workspace folder may be a subdirectory of the repo. An older
+//   heph gives no docs there: `heph query` does (titles.ts).
 
 export const COMMAND = "heph.v1.copyTargetAddress";
 export const INSPECT_COMMAND = "heph.v1.inspectTarget";
@@ -45,13 +46,6 @@ const PACKAGE_TARGETS = "heph/packageTargets";
 interface PackageTargetsParams {
   uri: string;
   workDoneToken?: string;
-}
-
-interface PackageTargetsResult {
-  // As `heph query --json` prints it: `a/b`, empty at the root.
-  package: string;
-  // `//pkg:name`, sorted.
-  targets: string[];
 }
 
 type CodeSymbol = vscode.DocumentSymbol | vscode.SymbolInformation;
@@ -194,18 +188,6 @@ function toast(message: string): void {
 export async function copyAddress(addr: string): Promise<void> {
   await vscode.env.clipboard.writeText(addr);
   toast(`Copied ${addr}`);
-}
-
-function isPackageTargetsResult(v: unknown): v is PackageTargetsResult {
-  if (typeof v !== "object" || v === null) {
-    return false;
-  }
-  const r = v as Record<string, unknown>;
-  return (
-    typeof r.package === "string" &&
-    Array.isArray(r.targets) &&
-    r.targets.every((t) => typeof t === "string")
-  );
 }
 
 // An en space. The zero-width space before it keeps VS Code from trimming it
@@ -362,16 +344,18 @@ export class TargetPicker {
         uri: client.code2ProtocolConverter.asUri(uri),
         workDoneToken,
       };
-      const result = await client.sendRequest<unknown>(PACKAGE_TARGETS, params, token);
-      if (!isPackageTargetsResult(result)) {
-        throw new Error(`${PACKAGE_TARGETS}: unexpected response: ${JSON.stringify(result)}`);
+      const answer = PackageTargets.safeParse(await client.sendRequest<unknown>(PACKAGE_TARGETS, params, token));
+      if (!answer.success) {
+        throw new Error(`${PACKAGE_TARGETS}: unexpected response: ${z.prettifyError(answer.error)}`);
       }
+      const result = answer.data;
       const pkg = packageLabel(result.package);
+      const titles = result.rows && rowTitles(result.rows);
       return {
-        items: result.targets.map((addr) => ({ addr })),
+        items: result.targets.map((addr) => ({ addr, title: titles?.get(addr) })),
         empty: `No targets in ${pkg}`,
         title: `heph: targets in ${pkg}`,
-        titles: result.targets.length ? this.titles(result.package, uri, token) : undefined,
+        titles: !titles && result.targets.length ? this.titles(result.package, uri, token) : undefined,
       };
     } catch (err) {
       if (err instanceof ResponseError && err.code === ErrorCodes.MethodNotFound) {

@@ -1,26 +1,48 @@
 import * as vscode from "vscode";
+import { z } from "zod";
 import { runHeph } from "./cli";
 import { packageLabel } from "./addrsearch";
 
-// The doc titles of a package's targets, for the picker: `heph/packageTargets`
-// lists addresses only. Best effort: a heph whose `query` knows no `--fields`
-// or `doc` fails, and the picker goes without.
+// The doc titles of a package's targets, for the picker: the `rows` of
+// `heph/packageTargets`. A heph from before `rows` is asked with `heph query`,
+// best effort: one whose `query` knows no `--fields` or `doc` fails, and the
+// picker goes without.
 
 const TIMEOUT_MS = 20_000;
 
-// By address, from `heph query --fields addr,doc`; undefined for another shape.
-export function parseTitles(json: unknown): Map<string, string> | undefined {
-  if (!Array.isArray(json)) {
-    return undefined;
-  }
+// Unknown fields are ignored: heph only ever adds some.
+
+export const PackageTargets = z.object({
+  // As `heph query --json` prints it: `a/b`, empty at the root.
+  package: z.string(),
+  // `//pkg:name`, sorted.
+  targets: z.array(z.string()),
+  // One per target. Missing from a heph before it; one that cannot be read
+  // counts as missing, the addresses being what matters.
+  rows: z.array(z.object({ addr: z.string(), title: z.string() })).optional().catch(undefined),
+});
+
+export const QueryRows = z.array(
+  z.object({ addr: z.string(), doc: z.object({ title: z.string() }).nullable() })
+);
+
+function byAddress(titles: { addr: string; title: string | undefined }[]): Map<string, string> {
   const out = new Map<string, string>();
-  for (const row of json) {
-    const title = row?.doc?.title;
-    if (typeof row?.addr === "string" && typeof title === "string" && title.trim()) {
-      out.set(row.addr, title.trim());
+  for (const { addr, title } of titles) {
+    if (title?.trim()) {
+      out.set(addr, title.trim());
     }
   }
   return out;
+}
+
+// A row's title is the target's name when it has no doc.
+export function rowTitles(rows: NonNullable<z.infer<typeof PackageTargets>["rows"]>): Map<string, string> {
+  return byAddress(rows.filter(({ addr, title }) => title !== addr.slice(addr.indexOf(":") + 1)));
+}
+
+export function queryTitles(rows: z.infer<typeof QueryRows>): Map<string, string> {
+  return byAddress(rows.map(({ addr, doc }) => ({ addr, title: doc?.title })));
 }
 
 export async function packageTitles(
@@ -34,9 +56,5 @@ export async function packageTitles(
   if (code !== 0) {
     throw new Error(`\`heph ${args.join(" ")}\` exited ${code}: ${stderr.trim() || "no output"}`);
   }
-  const titles = parseTitles(JSON.parse(stdout));
-  if (!titles) {
-    throw new Error(`\`heph ${args.join(" ")}\`: unexpected output: ${stdout.slice(0, 200)}`);
-  }
-  return titles;
+  return queryTitles(QueryRows.parse(JSON.parse(stdout)));
 }

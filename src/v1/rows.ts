@@ -10,215 +10,112 @@
 // reason is a skip with no detail, and a row that does not have the shape a
 // click needs is dropped.
 import path = require("path");
+import { z } from "zod";
+import { jsonList, listOf } from "./schema";
 
-export interface At {
-  // "file", "line" or "symbol"; additive-only.
-  kind: string;
-  // 1-based; `null` for a file row.
-  line: number | null;
-  // 1-based, inclusive; a symbol row's range ends here.
-  end_line: number | null;
-  symbol: string | null;
-}
+// 1-based.
+const Line = z.number().int().min(1).nullish().transform((v) => v ?? null);
+
+const AtSchema = z
+  .object({
+    // "file", "line" or "symbol"; additive-only.
+    kind: z.string(),
+    // `null` for a file row.
+    line: Line,
+    // Inclusive; a symbol row's range ends here.
+    end_line: Line,
+    symbol: z.string().nullable().catch(null),
+  })
+  // A row placed on a line must say which.
+  .refine((at) => at.line !== null || (at.kind !== "line" && at.kind !== "symbol"))
+  .transform((at) => ({
+    ...at,
+    end_line: at.line !== null && at.end_line !== null && at.end_line >= at.line ? at.end_line : null,
+  }));
+
+export type At = z.infer<typeof AtSchema>;
 
 // A port the target serves (the endpoints spec: `endpoints = {name:
 // heph.core.endpoint(protocol, port)}` on an entrypoint). The extension acts
 // on `protocol`, a label it looks up in its own table (`attachPlan`), never
 // on `name`, which is only the key of `--endpoint <name>=P`.
-export interface Endpoint {
-  name: string;
+const EndpointSchema = z.object({
+  // heph's rule (`EndpointName`). One that breaks it would put something other
+  // than a name on the command line.
+  name: z.string().regex(/^[a-z][a-z0-9_]{0,31}$/),
   // Open string: "delve", "v8-inspector", "chrome-devtools",
   // "bun-inspector", "gdb-remote", "debugpy", … heph never reads it.
-  protocol: string;
+  protocol: z.string().regex(/^[a-z0-9-]{1,32}$/),
   // The default port, used when a run is given none.
-  port: number;
+  port: z.number().int().min(1).max(65535),
   // The target dials the client instead of listening.
-  dial: boolean;
-}
+  dial: z.boolean().nullish().transform((v) => v === true),
+});
 
-export interface TargetRef {
-  package: string;
-  name: string;
-  args: Record<string, string>;
-}
+export type Endpoint = z.infer<typeof EndpointSchema>;
 
-export interface Row {
-  addr: string;
-  target: TargetRef | null;
-  // The target's doc title (its name when it has no doc).
-  title: string;
-  doc: string;
-  at: At;
-  // Ready to exec as is: argv[0] is the heph that answered.
-  argv: string[];
-  // The heph root; the run starts there.
-  cwd: string;
-  entrypoint: boolean;
-  cached: boolean;
-  // Sorted by name; empty when the target serves none.
-  endpoints: Endpoint[];
-}
+const TargetSchema = z.object({
+  package: z.string(),
+  name: z.string(),
+  args: z
+    .record(z.string(), z.unknown())
+    .catch({})
+    .transform((args) =>
+      Object.fromEntries(Object.entries(args).filter((e): e is [string, string] => typeof e[1] === "string"))
+    ),
+});
 
-export interface Skipped {
-  reason: string;
-  [field: string]: unknown;
-}
+export type TargetRef = z.infer<typeof TargetSchema>;
 
-export interface FileTargets {
-  rows: Row[];
-  skipped: Skipped[];
-}
+// A row a click can run. What a click needs has to be right; the rest falls
+// back.
+const RowSchema = z
+  .object({
+    addr: z.string().min(1),
+    target: TargetSchema.nullable().catch(null),
+    // The target's doc title (its name when it has no doc).
+    title: z.string().catch(""),
+    doc: z.string().catch(""),
+    at: AtSchema,
+    // Ready to exec as is: argv[0] is the heph that answered.
+    argv: z.array(z.string().min(1)).min(1),
+    // The heph root; the run starts there.
+    cwd: z.string().refine((p) => path.isAbsolute(p)),
+    entrypoint: z.boolean().catch(false),
+    cached: z.boolean().catch(false),
+    // Sorted by name; empty when the target serves none. A row whose endpoints
+    // cannot be told apart, or given ports, is not one a click can run.
+    endpoints: z
+      .array(EndpointSchema)
+      .nullish()
+      .transform((v) => [...(v ?? [])].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)))
+      .refine((v) => new Set(v.map((e) => e.name)).size === v.length),
+    // A row with `debug` comes from a heph built before endpoints replaced it
+    // (`--param <port_param>=N`): run as a plain row, its debugger would start
+    // and wait for an attach that never comes.
+    debug: z.null().optional(),
+  })
+  .transform(({ debug: _debug, ...row }) => ({ ...row, title: row.title || row.addr }));
+
+export type Row = z.infer<typeof RowSchema>;
+
+const FileTargetsSchema = z.object({
+  rows: listOf(RowSchema),
+  skipped: listOf(z.looseObject({ reason: z.string() })).catch([]),
+});
+
+export type FileTargets = z.infer<typeof FileTargetsSchema>;
 
 export const EMPTY: FileTargets = { rows: [], skipped: [] };
 
-// An endpoint name's rule (`EndpointName`). One that breaks it would put
-// something other than a name on the command line.
-const ENDPOINT_NAME = /^[a-z][a-z0-9_]{0,31}$/;
-// A protocol label's rule.
-const PROTOCOL = /^[a-z0-9-]{1,32}$/;
-
-function isObject(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
-// A 1-based line, `null` when unset, `undefined` when malformed.
-function line(v: unknown): number | null | undefined {
-  if (v === null || v === undefined) {
-    return null;
-  }
-  return Number.isInteger(v) && (v as number) >= 1 ? (v as number) : undefined;
-}
-
-function parseAt(v: unknown): At | undefined {
-  if (!isObject(v) || typeof v.kind !== "string") {
-    return undefined;
-  }
-  const start = line(v.line);
-  const end = line(v.end_line);
-  if (start === undefined || end === undefined) {
-    return undefined;
-  }
-  // A row placed on a line must say which.
-  if ((v.kind === "line" || v.kind === "symbol") && start === null) {
-    return undefined;
-  }
-  return {
-    kind: v.kind,
-    line: start,
-    end_line: start !== null && end !== null && end >= start ? end : null,
-    symbol: typeof v.symbol === "string" ? v.symbol : null,
-  };
-}
-
-function isPort(v: unknown): v is number {
-  return Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 65535;
-}
-
-// `[]` when unset, `undefined` when malformed: a row whose endpoints cannot
-// be told apart, or given ports, is not one a click can run.
-function parseEndpoints(v: unknown): Endpoint[] | undefined {
-  if (v === null || v === undefined) {
-    return [];
-  }
-  if (!Array.isArray(v)) {
-    return undefined;
-  }
-  const out: Endpoint[] = [];
-  for (const e of v) {
-    if (
-      !isObject(e) ||
-      typeof e.name !== "string" ||
-      !ENDPOINT_NAME.test(e.name) ||
-      typeof e.protocol !== "string" ||
-      !PROTOCOL.test(e.protocol) ||
-      !isPort(e.port) ||
-      (e.dial !== undefined && e.dial !== null && typeof e.dial !== "boolean")
-    ) {
-      return undefined;
-    }
-    out.push({ name: e.name, protocol: e.protocol, port: e.port, dial: e.dial === true });
-  }
-  out.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  if (out.some((e, i) => i > 0 && out[i - 1].name === e.name)) {
-    return undefined;
-  }
-  return out;
-}
-
-function parseTarget(v: unknown): TargetRef | null {
-  if (!isObject(v) || typeof v.package !== "string" || typeof v.name !== "string") {
-    return null;
-  }
-  const args: Record<string, string> = {};
-  if (isObject(v.args)) {
-    for (const [k, val] of Object.entries(v.args)) {
-      if (typeof val === "string") {
-        args[k] = val;
-      }
-    }
-  }
-  return { package: v.package, name: v.name, args };
-}
-
-// A row a click can run, or `undefined`.
 export function parseRow(v: unknown): Row | undefined {
-  if (!isObject(v) || typeof v.addr !== "string" || !v.addr) {
-    return undefined;
-  }
-  const argv = v.argv;
-  if (!Array.isArray(argv) || argv.length === 0 || !argv.every((s) => typeof s === "string" && s)) {
-    return undefined;
-  }
-  if (typeof v.cwd !== "string" || !path.isAbsolute(v.cwd)) {
-    return undefined;
-  }
-  // A row with `debug` comes from a heph built before endpoints replaced it
-  // (`--param <port_param>=N`): run as a plain row, its debugger would start
-  // and wait for an attach that never comes.
-  if (v.debug !== undefined && v.debug !== null) {
-    return undefined;
-  }
-  const at = parseAt(v.at);
-  const endpoints = parseEndpoints(v.endpoints);
-  if (!at || !endpoints) {
-    return undefined;
-  }
-  return {
-    addr: v.addr,
-    target: parseTarget(v.target),
-    title: typeof v.title === "string" && v.title ? v.title : v.addr,
-    doc: typeof v.doc === "string" ? v.doc : "",
-    at,
-    argv: (argv as string[]).slice(),
-    cwd: v.cwd,
-    entrypoint: v.entrypoint === true,
-    cached: v.cached === true,
-    endpoints,
-  };
+  return RowSchema.safeParse(v).data;
 }
 
 // `undefined` when `v` is not `{rows, skipped}` at all; otherwise the rows a
 // click can run.
 export function parseFileTargets(v: unknown): FileTargets | undefined {
-  if (!isObject(v) || !Array.isArray(v.rows)) {
-    return undefined;
-  }
-  const rows: Row[] = [];
-  for (const r of v.rows) {
-    const parsed = parseRow(r);
-    if (parsed) {
-      rows.push(parsed);
-    }
-  }
-  const skipped: Skipped[] = [];
-  if (Array.isArray(v.skipped)) {
-    for (const s of v.skipped) {
-      if (isObject(s) && typeof s.reason === "string") {
-        skipped.push(s as Skipped);
-      }
-    }
-  }
-  return { rows, skipped };
+  return FileTargetsSchema.safeParse(v).data;
 }
 
 // The 0-based lines a row covers, or `undefined` for a file row.
@@ -281,46 +178,25 @@ export function endpointArgv(
   return [...row.argv.slice(0, dashes), ...flags, ...row.argv.slice(dashes)];
 }
 
-// The part of a `heph run` record (output contract 2) a debug run reads.
-export interface RunRecord {
-  outcome: string;
-  exit_code: number | null;
-  hints: { kind: string }[];
-}
+// The part of a selected target's `heph run` record (output contract 2) a
+// debug run reads.
+const RunRecordSchema = z
+  .object({
+    selected: z.literal(true),
+    outcome: z.string(),
+    exit_code: z.number().nullable().catch(null),
+    hints: listOf(z.looseObject({ kind: z.string() })).catch([]),
+  })
+  .transform(({ selected: _selected, ...record }) => record);
+
+export type RunRecord = z.infer<typeof RunRecordSchema>;
 
 // The entrypoint's own record in a `heph run --json-out` file: the last
 // selected record (a dependency that failed comes before it, unselected).
-// The file is a JSON list, one record per line, with no `]` when the run was
-// stopped; `undefined` when it holds no selected record.
+// The file is a JSON list, cut short when the run was stopped; `undefined`
+// when it holds no selected record.
 export function entrypointRecord(text: string): RunRecord | undefined {
-  let records: unknown[] = [];
-  try {
-    const all = JSON.parse(text);
-    records = Array.isArray(all) ? all : [];
-  } catch {
-    // A list cut short: its records are still one per line.
-    for (const line of text.split("\n")) {
-      const json = line.trim().replace(/^[[,]\s*/, "").replace(/\s*[,\]]$/, "");
-      if (json.startsWith("{")) {
-        try {
-          records.push(JSON.parse(json));
-        } catch {
-          // A torn last line.
-        }
-      }
-    }
-  }
-  for (let i = records.length - 1; i >= 0; i--) {
-    const r = records[i] as Partial<RunRecord> & { selected?: unknown };
-    if (r && typeof r === "object" && r.selected === true && typeof r.outcome === "string") {
-      return {
-        outcome: r.outcome,
-        exit_code: typeof r.exit_code === "number" ? r.exit_code : null,
-        hints: Array.isArray(r.hints) ? r.hints.filter((h) => typeof h?.kind === "string") : [],
-      };
-    }
-  }
-  return undefined;
+  return listOf(RunRecordSchema).parse(jsonList(text)).at(-1);
 }
 
 // Why a debug run exited before its server was ready, from its `--json-out`
@@ -357,65 +233,36 @@ export const INVOCATION_ID = /^[a-z0-9_-]{1,64}$/;
 // workspace's under `to`. `relative` maps the workspace-relative paths a
 // compiled output names (`from` is ""); `invocation` maps the invocation
 // sandbox an interpreter runs in.
-export interface SourceMapEntry {
-  origin: string;
-  from: string;
-  to: string;
-}
+const SourceMapEntrySchema = z.object({ origin: z.string(), from: z.string(), to: z.string() });
 
-export interface PreparedEndpoint {
-  name: string;
-  protocol: string;
+export type SourceMapEntry = z.infer<typeof SourceMapEntrySchema>;
+
+const PreparedEndpointSchema = z.object({
+  name: z.string(),
+  protocol: z.string(),
   // `127.0.0.1:P`.
-  address: string;
-  dial: boolean;
-  source_map: SourceMapEntry[];
+  address: z.string(),
+  dial: z.boolean().catch(false),
+  source_map: listOf(SourceMapEntrySchema).catch([]),
   // The staged path of the endpoint's `program` dep, when it names one.
-  program: string | null;
-}
+  program: z.string().min(1).nullable().catch(null),
+});
+
+export type PreparedEndpoint = z.infer<typeof PreparedEndpointSchema>;
 
 // `heph run <argv> --invocation <id> --prepare --json`'s record
 // (`PrepareEntry`): what a client needs to attach, known before the run.
-export interface Prepared {
-  addr: string;
-  invocation: string;
-  sandbox: string;
-  endpoints: PreparedEndpoint[];
-}
+const PreparedSchema = z.object({
+  addr: z.string(),
+  invocation: z.string(),
+  sandbox: z.string(),
+  endpoints: z.array(PreparedEndpointSchema),
+});
+
+export type Prepared = z.infer<typeof PreparedSchema>;
 
 export function parsePrepared(v: unknown): Prepared | undefined {
-  if (
-    !isObject(v) ||
-    typeof v.addr !== "string" ||
-    typeof v.invocation !== "string" ||
-    typeof v.sandbox !== "string" ||
-    !Array.isArray(v.endpoints)
-  ) {
-    return undefined;
-  }
-  const endpoints: PreparedEndpoint[] = [];
-  for (const e of v.endpoints) {
-    if (!isObject(e) || typeof e.name !== "string" || typeof e.protocol !== "string" || typeof e.address !== "string") {
-      return undefined;
-    }
-    const source_map: SourceMapEntry[] = [];
-    if (Array.isArray(e.source_map)) {
-      for (const m of e.source_map) {
-        if (isObject(m) && typeof m.origin === "string" && typeof m.from === "string" && typeof m.to === "string") {
-          source_map.push({ origin: m.origin, from: m.from, to: m.to });
-        }
-      }
-    }
-    endpoints.push({
-      name: e.name,
-      protocol: e.protocol,
-      address: e.address,
-      dial: e.dial === true,
-      source_map,
-      program: typeof e.program === "string" && e.program ? e.program : null,
-    });
-  }
-  return { addr: v.addr, invocation: v.invocation, sandbox: v.sandbox, endpoints };
+  return PreparedSchema.safeParse(v).data;
 }
 
 // Identifies "the same button" across clicks.

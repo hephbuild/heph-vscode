@@ -1,8 +1,10 @@
 import * as vscode from "vscode";
+import { z } from "zod";
 import { HephActivity } from "./activity";
 import { runHeph } from "./cli";
 import { targetName } from "./addrsearch";
 import { addressLinks, renderValue } from "./render";
+import { jsonList } from "./schema";
 import { trackFeature } from "../telemetry";
 
 // What heph says about one target, as read-only documents: each is the JSON
@@ -37,33 +39,25 @@ const NOTIFY_MS = 1000;
 const PLACEHOLDER_MS = 300;
 const STDERR_LINES = 30;
 
-export interface Inspected {
-  addr: string;
-  section: string;
-  // The JSON as heph printed it, indented.
-  raw: boolean;
-  // Where heph runs: a workspace folder.
-  cwd: string;
-}
-
-interface OpenArgs extends Inspected {
-  from: string;
-}
-
 // From a URI or a command link, which anything may have written.
+const InspectedSchema = z.object({
+  addr: z.string().regex(/^\/\/[^\s:]*:\S+$/),
+  section: z.string().refine((s) => SECTIONS.has(s)),
+  // The JSON as heph printed it, indented.
+  raw: z.boolean().default(false),
+  // Where heph runs: a workspace folder.
+  cwd: z.string().refine((c) => vscode.workspace.workspaceFolders?.some((f) => f.uri.fsPath === c) ?? false),
+});
+
+export type Inspected = z.infer<typeof InspectedSchema>;
+
+const OpenArgs = InspectedSchema.extend({
+  from: z.enum(["lens", "link"]).default("lens"),
+  refresh: z.boolean().default(true),
+});
+
 export function parseInspected(v: unknown): Inspected | undefined {
-  const { addr, section, raw, cwd } = (v ?? {}) as Partial<Record<keyof Inspected, unknown>>;
-  if (
-    typeof addr !== "string" ||
-    !/^\/\/[^\s:]*:\S+$/.test(addr) ||
-    typeof section !== "string" ||
-    !SECTIONS.has(section) ||
-    typeof cwd !== "string" ||
-    !vscode.workspace.workspaceFolders?.some((f) => f.uri.fsPath === cwd)
-  ) {
-    return undefined;
-  }
-  return { addr, section, raw: raw === true, cwd };
+  return InspectedSchema.safeParse(v).data;
 }
 
 // The path is the tab's title and, by its extension, the language; the query
@@ -128,12 +122,8 @@ export function answerText(command: string, stdout: string, at: Date): Answer {
 // whenever some target of the workspace does not resolve, one with a
 // parameter to fill in included. Undefined when there is nothing to show.
 export function partialList(stdout: string): unknown[] | undefined {
-  try {
-    const value = JSON.parse(`${stdout.trim().replace(/,$/, "")}]`);
-    return Array.isArray(value) && value.length ? value : undefined;
-  } catch {
-    return undefined;
-  }
+  const items = jsonList(stdout);
+  return items.length ? items : undefined;
 }
 
 interface Entry {
@@ -164,10 +154,10 @@ export class InspectView
       vscode.languages.registerCodeLensProvider({ scheme: SCHEME }, this),
       vscode.languages.registerDocumentLinkProvider({ scheme: SCHEME }, this),
       vscode.commands.registerCommand(OPEN_COMMAND, async (args: unknown) => {
-        const what = parseInspected(args);
-        if (what) {
-          const { from, refresh } = args as { from?: unknown; refresh?: unknown };
-          await this.open(what, from === "link" ? "link" : "lens", refresh !== false);
+        const parsed = OpenArgs.safeParse(args).data;
+        if (parsed) {
+          const { from, refresh, ...what } = parsed;
+          await this.open(what, from, refresh);
         }
       }),
       vscode.commands.registerCommand(CANCEL_COMMAND, (args: unknown) => {
@@ -386,7 +376,7 @@ export class InspectView
     return addressLinks(doc.getText())
       .filter(({ addr }) => addr !== what.addr)
       .map(({ start, end, addr }) => {
-        const args: OpenArgs = { ...what, addr, from: "link" };
+        const args: z.input<typeof OpenArgs> = { ...what, addr, from: "link" };
         const link = new vscode.DocumentLink(
           new vscode.Range(doc.positionAt(start), doc.positionAt(end)),
           vscode.Uri.parse(`command:${OPEN_COMMAND}?${encodeURIComponent(JSON.stringify([args]))}`)

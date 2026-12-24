@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { z } from "zod";
 import { execFile } from "child_process";
 import path = require("path");
 import { bin } from "./bin";
@@ -180,7 +181,7 @@ export class ConfigSchemaProvider implements vscode.Disposable {
             fail("did not print JSON");
             return;
           }
-          if (typeof parsed !== "object" || parsed === null || !("$schema" in parsed)) {
+          if (!z.object({ $schema: z.string() }).safeParse(parsed).success) {
             fail("printed JSON without a $schema key");
             return;
           }

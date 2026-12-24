@@ -5,7 +5,7 @@ import { isInternal, packageLabel, searchAddresses, targetName } from '../../v1/
 import {
 	LABEL_PAD, addressesFromSymbols, compactCall, isCallLabel, lensSpecs, lensTitle, pickItem, pickRows,
 } from '../../v1/copyaddr';
-import { parseTitles } from '../../v1/titles';
+import { PackageTargets, QueryRows, queryTitles, rowTitles } from '../../v1/titles';
 
 function sym(
 	name: string,
@@ -78,17 +78,32 @@ suite('v1 copy target address', () => {
 		]);
 	});
 
+	test('titles from heph/packageTargets', () => {
+		const answer = PackageTargets.parse({
+			package: 'gen/x',
+			targets: ['//gen/x:seed', '//gen/x:plain'],
+			rows: [
+				{ addr: '//gen/x:seed', title: 'Seed the db', doc: 'Takes a minute.', later: 1 },
+				// No doc: the title is the name.
+				{ addr: '//gen/x:plain', title: 'plain', doc: null },
+			],
+		});
+		assert.deepStrictEqual([...rowTitles(answer.rows!)], [['//gen/x:seed', 'Seed the db']]);
+		// An older heph, and rows that cannot be read: the addresses still list.
+		const old = { package: 'a', targets: ['//a:x'] };
+		assert.strictEqual(PackageTargets.parse(old).rows, undefined);
+		assert.deepStrictEqual(PackageTargets.parse({ ...old, rows: [{ addr: 1 }] }).targets, ['//a:x']);
+		assert.ok(!PackageTargets.safeParse({ package: 'a', targets: [1] }).success);
+	});
+
 	test('titles from heph query', () => {
-		assert.deepStrictEqual(
-			[...parseTitles([
-				{ addr: '//a:x', doc: { title: 'Run x', body: '' } },
-				{ addr: '//a:y', doc: null },
-				{ addr: '//a:z', doc: { title: '', body: 'b' } },
-				null,
-			])!],
-			[['//a:x', 'Run x']]
-		);
-		assert.strictEqual(parseTitles({ error: 1 }), undefined);
+		const rows = QueryRows.parse([
+			{ addr: '//a:x', doc: { title: 'Run x', body: '' } },
+			{ addr: '//a:y', doc: null },
+			{ addr: '//a:z', doc: { title: '', body: 'b' } },
+		]);
+		assert.deepStrictEqual([...queryTitles(rows)], [['//a:x', 'Run x']]);
+		assert.ok(!QueryRows.safeParse({ error: 1 }).success);
 	});
 
 	test('an empty or missing answer lists nothing', () => {

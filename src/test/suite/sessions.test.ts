@@ -18,6 +18,11 @@ suite('v1 sessions', () => {
 		assert.ok(!isLive(parsed[1]));
 	});
 
+	test('a field that does not fit is unset, and takes no row with it', () => {
+		const [s] = parseSessions([{ id: 'a', argv: ['heph'], state: 'new-state', exit_code: 'x', progress: { done: 1 }, later: {} }])!;
+		assert.strictEqual(sessionDescription(s), 'new-state');
+	});
+
 	test('labels and descriptions', () => {
 		const [live, ended] = parseSessions(rows)!;
 		assert.strictEqual(sessionLabel(live), 'heph run //x:y');
