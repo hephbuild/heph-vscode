@@ -2,11 +2,23 @@ name: Release
 
 # Pushing a v1.* tag publishes a mainline (stable) build of the official
 # extension `hephbuild.heph` to the VS Code Marketplace. Version comes from the
-# tag (v1.2.3 -> 1.2.3). All build commands run inside the devenv shell.
+# tag (v1.2.3 -> 1.2.3); any other shape, such as v1.2 or v1.2.3-rc.1, is
+# refused, since the Marketplace takes only MAJOR.MINOR.PATCH. All build commands
+# run inside the devenv shell.
+#
+#   git tag v1.2.3 origin/master && git push origin v1.2.3
+#
+# Running it by hand is a dry run: same login and build, the .vsix as an
+# artifact, nothing published.
 
 on:
   push:
     tags: ["v1.*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag to build as (dry run, nothing is published)
+        default: v1.0.0
 
 permissions:
   contents: write # create the GitHub Release
@@ -49,8 +61,10 @@ jobs:
       - name: Compute version
         id: ver
         shell: devenv shell bash -- -e {0}
+        env:
+          TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
         run: |
-          VERSION=$(.github/workflows/version.sh release "${{ github.ref_name }}")
+          VERSION=$(.github/workflows/version.sh release "$TAG")
           npm pkg set version="$VERSION"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "vsix=heph-$VERSION.vsix" >> "$GITHUB_OUTPUT"
@@ -65,11 +79,14 @@ jobs:
           name: ${{ steps.ver.outputs.vsix }}
           path: ${{ steps.ver.outputs.vsix }}
 
+      # --skip-duplicate: a re-run after a later step failed must get past this one.
       - name: Publish to Marketplace
+        if: github.event_name == 'push'
         shell: devenv shell bash -- -e {0}
-        run: npx --yes @vscode/vsce publish --azure-credential --packagePath "${{ steps.ver.outputs.vsix }}"
+        run: npx --yes @vscode/vsce publish --azure-credential --skip-duplicate --packagePath "${{ steps.ver.outputs.vsix }}"
 
       - name: GitHub Release
+        if: github.event_name == 'push'
         uses: softprops/action-gh-release@v2
         with:
           files: ${{ steps.ver.outputs.vsix }}

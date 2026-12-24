@@ -7,7 +7,7 @@ set -euo pipefail
 # emitted to stderr for logs/filenames.
 #
 #   version.sh nightly <build_number>   -> MAJOR.MINOR.<unix_seconds>   (preview)
-#   version.sh release <tag>            -> <tag with leading v stripped>
+#   version.sh release <tag>            -> <tag with leading v stripped>, v1.MINOR.PATCH only
 #
 # nightly: patch = unix seconds keeps every push strictly increasing and stays
 # under int32 until 2038. major.minor come from package.json (bump it for v1.x).
@@ -30,6 +30,10 @@ case "$mode" in
     ;;
   release)
     tag="${2:?release mode needs a tag}"
+    if [[ ! $tag =~ ^v1\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+      echo "not a release tag: $tag (expected v1.MINOR.PATCH)" >&2
+      exit 1
+    fi
     echo "${tag#v}"
     ;;
   *)
