@@ -1,7 +1,8 @@
 import * as assert from 'assert';
 import * as vscode from 'vscode';
 
-import { addressesFromSymbols, lensSpecs, lensTitle, packageLabel } from '../../v1/copyaddr';
+import { isInternal, searchAddresses, targetName } from '../../v1/addrsearch';
+import { addressesFromSymbols, lensSpecs, lensTitle, packageLabel, pickItem } from '../../v1/copyaddr';
 
 function sym(
 	name: string,
@@ -64,5 +65,63 @@ suite('v1 copy target address', () => {
 		assert.strictEqual(packageLabel('a/b'), '//a/b');
 		assert.strictEqual(packageLabel(''), '//');
 		assert.strictEqual(packageLabel('//a/b'), '//a/b');
+	});
+
+	const search = (query: string, ...addrs: string[]) =>
+		searchAddresses(addrs.map((addr) => ({ addr })), query).map((i) => i.addr);
+
+	test('target names, and which are internal', () => {
+		assert.strictEqual(targetName('//a/b:name@k=v:w'), 'name');
+		assert.strictEqual(targetName('//@heph/bin:dlv'), 'dlv');
+		assert.ok(isInternal('//a:_gen@os=linux'));
+		assert.ok(!isInternal('//_a:gen_'));
+	});
+
+	test('search: every term, in any order, pieces of words', () => {
+		const all = ['//go/pay:go_lib_test', '//go/pay:goLibrary', '//go/pay:bin'];
+		assert.deepStrictEqual(search('test lib', ...all), ['//go/pay:go_lib_test']);
+		assert.deepStrictEqual(search('GOLIB', ...all), ['//go/pay:goLibrary', '//go/pay:go_lib_test']);
+		assert.deepStrictEqual(search('glt', ...all), ['//go/pay:go_lib_test']);
+		assert.deepStrictEqual(search('//go/pay:bin', ...all), ['//go/pay:bin']);
+		assert.deepStrictEqual(search('olt', ...all), []);
+		assert.deepStrictEqual(search('lib nope', ...all), []);
+	});
+
+	test('search: words run together or apart, the longest pieces first', () => {
+		const pkg = '//services/payments';
+		const all = [
+			`${pkg}:deploy_dev_dev-us-east5_dev1`,
+			`${pkg}:deploy_dev_dev-us-central1_dev15`,
+			`${pkg}:deploy_dev_dev-us-central1_dev5`,
+		];
+		assert.deepStrictEqual(search('deploydev5', ...all), [all[2], all[0]]);
+		assert.deepStrictEqual(search('deploy dev5', ...all), [all[2], all[0]]);
+		assert.deepStrictEqual(search('dev5 deploy', ...all), [all[2], all[0]]);
+	});
+
+	test('search: the name counts more than the package, which all share', () => {
+		assert.deepStrictEqual(
+			search('pay', '//pay:bin', '//pay:repay', '//pay:run_pay', '//pay:pay_test', '//pay:pay'),
+			['//pay:pay', '//pay:pay_test', '//pay:run_pay', '//pay:repay', '//pay:bin']
+		);
+	});
+
+	test('search: the declaring call matches too', () => {
+		const items = [{ addr: '//a:x', call: 'go_library(name = "x")' }, { addr: '//a:y', call: 'tool("y")' }];
+		assert.deepStrictEqual(searchAddresses(items, 'go_library'), [items[0]]);
+	});
+
+	test('search: internal targets last, but found', () => {
+		assert.deepStrictEqual(search('', '//a:_x', '//a:z', '//a:b'), ['//a:z', '//a:b', '//a:_x']);
+		assert.deepStrictEqual(search('gen', '//a:_gen', '//a:run_gen'), ['//a:run_gen', '//a:_gen']);
+		assert.deepStrictEqual(search('_gen', '//a:run_gen', '//a:_gen'), ['//a:_gen', '//a:run_gen']);
+	});
+
+	test('picker rows: internal targets are drawn as a (dimmed) description', () => {
+		const pub = pickItem({ addr: '//a:x', call: 'f()' });
+		assert.deepStrictEqual([pub.label, pub.description, pub.alwaysShow], ['//a:x', 'f()', true]);
+		const internal = pickItem({ addr: '//a:_x', call: 'f()' });
+		assert.deepStrictEqual([internal.label, internal.description, internal.addr], ['', '//a:_x  f()', '//a:_x']);
+		assert.strictEqual(pickItem({ addr: '//a:_x' }).description, '//a:_x');
 	});
 });

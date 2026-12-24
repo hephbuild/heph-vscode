@@ -12,6 +12,7 @@ import {
 } from "vscode-languageclient/node";
 import { HephLanguageClient } from "./lsp";
 import { HephActivity } from "./activity";
+import { AddrItem, isInternal, searchAddresses } from "./addrsearch";
 
 // `heph: copy target address`: a searchable list of target addresses, the
 // chosen one copied to the clipboard. Everything comes from the language
@@ -44,12 +45,6 @@ interface PackageTargetsResult {
   package: string;
   // `//pkg:name`, sorted.
   targets: string[];
-}
-
-export interface AddrItem {
-  addr: string;
-  // The call that declared it, when the server names one.
-  call?: string;
 }
 
 type CodeSymbol = vscode.DocumentSymbol | vscode.SymbolInformation;
@@ -141,6 +136,19 @@ function isPackageTargetsResult(v: unknown): v is PackageTargetsResult {
     Array.isArray(r.targets) &&
     r.targets.every((t) => typeof t === "string")
   );
+}
+
+interface AddrPick extends vscode.QuickPickItem, AddrItem {}
+
+// A picker row. VS Code has no colour for a row, but draws descriptions
+// dimmed (until the row is focused), so an internal target is all
+// description. `alwaysShow` turns VS Code's own filter off: what is listed is
+// `searchAddresses`'s to decide.
+export function pickItem({ addr, call }: AddrItem): AddrPick {
+  const row = isInternal(addr)
+    ? { label: "", description: call ? `${addr}  ${call}` : addr }
+    : { label: addr, description: call };
+  return { ...row, addr, call, alwaysShow: true };
 }
 
 interface Listing {
@@ -261,22 +269,36 @@ export class CopyTargetAddress {
   // which may take a while: the server evaluates the package. Hiding it
   // cancels the request.
   private pick(title: string, load: Loader): Promise<void> {
-    const qp = vscode.window.createQuickPick<vscode.QuickPickItem & { addr: string }>();
+    const qp = vscode.window.createQuickPick<AddrPick>();
     qp.title = title;
     qp.placeholder = "Listing targets…";
+    // Only for VS Code's highlighting of the match.
     qp.matchOnDescription = true;
+    // Keeps the order of `items`. Not in the typings, but settable by any
+    // extension; without it VS Code moves its own matches first.
+    (qp as { sortByLabel?: boolean }).sortByLabel = false;
     qp.busy = true;
+    let all: AddrPick[] = [];
+    let shown: AddrPick[] = [];
+    const refresh = () => {
+      shown = searchAddresses(all, qp.value);
+      qp.items = shown;
+    };
     const cts = new vscode.CancellationTokenSource();
 
     return new Promise<void>((resolve) => {
       qp.onDidAccept(async () => {
-        const chosen = qp.selectedItems[0];
+        // Enter can overtake the list for the last keystrokes: a selection
+        // the query excludes is from the previous one.
+        const selected = qp.selectedItems[0];
+        const chosen = shown.find((i) => i.addr === selected?.addr) ?? shown[0];
         if (!chosen) {
           return;
         }
         qp.hide();
         await copyAddress(chosen.addr);
       });
+      qp.onDidChangeValue(refresh);
       qp.onDidHide(() => {
         cts.cancel();
         cts.dispose();
@@ -293,7 +315,8 @@ export class CopyTargetAddress {
           if (cts.token.isCancellationRequested) {
             return;
           }
-          qp.items = listing.items.map((i) => ({ label: i.addr, description: i.call, addr: i.addr }));
+          all = listing.items.map(pickItem);
+          refresh();
           qp.placeholder = listing.items.length
             ? "Pick a target to copy its address"
             : listing.empty;
