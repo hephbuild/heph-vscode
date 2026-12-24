@@ -1,0 +1,347 @@
+import * as vscode from "vscode";
+import { HephActivity } from "./activity";
+import { runHeph } from "./cli";
+import { targetName } from "./addrsearch";
+import { addressLinks, renderValue } from "./render";
+import { trackFeature } from "../telemetry";
+
+// What heph says about one target, as read-only documents: each is the JSON
+// of one `heph inspect <section> <addr>`, laid out by `renderValue` or as it
+// came. The extension knows which questions to ask, not what is in the
+// answers, which depends on heph's version and the target's plugins.
+//
+// Lenses at the top switch section; every target address is a link to that
+// target's own document.
+
+export const SCHEME = "heph-inspect";
+// Internal: opens a document (`OpenArgs`), run by the lenses and links.
+export const OPEN_COMMAND = "heph.v1.inspect.open";
+
+// Only questions that build nothing by themselves: not `outputs`, `hashin` or
+// `hashout`. `spec` and `def` print JSON without `--json`, which older hephs
+// refuse there.
+const SECTIONS = new Map<string, { args: (addr: string) => string[]; tooltip: string }>([
+  ["spec", { args: (a) => ["inspect", "spec", a], tooltip: "As its provider supplies it" }],
+  ["def", { args: (a) => ["inspect", "def", a], tooltip: "As its driver resolves it: inputs, outputs, sandbox" }],
+  ["deps", { args: (a) => ["inspect", "deps", a, "--json"], tooltip: "What it depends on" }],
+  ["revdeps", { args: (a) => ["inspect", "revdeps", a, "--json"], tooltip: "What depends on it" }],
+]);
+
+const TIMEOUT_MS = 60_000;
+// How long a document may take to open before it says it is being asked for.
+const PLACEHOLDER_MS = 300;
+const STDERR_LINES = 30;
+
+export interface Inspected {
+  addr: string;
+  section: string;
+  // The JSON as heph printed it, indented.
+  raw: boolean;
+  // Where heph runs: a workspace folder.
+  cwd: string;
+}
+
+interface OpenArgs extends Inspected {
+  from: string;
+}
+
+// From a URI or a command link, which anything may have written.
+export function parseInspected(v: unknown): Inspected | undefined {
+  const { addr, section, raw, cwd } = (v ?? {}) as Partial<Record<keyof Inspected, unknown>>;
+  if (
+    typeof addr !== "string" ||
+    !/^\/\/[^\s:]*:\S+$/.test(addr) ||
+    typeof section !== "string" ||
+    !SECTIONS.has(section) ||
+    typeof cwd !== "string" ||
+    !vscode.workspace.workspaceFolders?.some((f) => f.uri.fsPath === cwd)
+  ) {
+    return undefined;
+  }
+  return { addr, section, raw: raw === true, cwd };
+}
+
+// The path is the tab's title and, by its extension, the language; the query
+// is what counts.
+export function inspectUri({ addr, section, raw, cwd }: Inspected): vscode.Uri {
+  const pkg = addr.slice(1, addr.indexOf(":"));
+  const name = addr.slice(addr.indexOf(":") + 1).replace(/[/\\]/g, "_");
+  return vscode.Uri.from({
+    scheme: SCHEME,
+    path: `${pkg === "/" ? "" : pkg}/${name}.${section}.${raw ? "json" : "yaml"}`,
+    query: JSON.stringify({ addr, section, raw, cwd }),
+  });
+}
+
+export function parseInspectUri(uri: vscode.Uri): Inspected | undefined {
+  if (uri.scheme !== SCHEME) {
+    return undefined;
+  }
+  try {
+    return parseInspected(JSON.parse(uri.query));
+  } catch {
+    return undefined;
+  }
+}
+
+const comment = (text: string) => text.split(/\r?\n/).map((l) => `# ${l}`.trimEnd()).join("\n");
+
+export function errorText(command: string, why: string, stderr: string): string {
+  const said = stderr
+    .trim()
+    .split("\n")
+    // Printed for every command, error or not.
+    .filter((l) => l && !l.startsWith("heph: session "))
+    .slice(-STDERR_LINES);
+  return comment([`${command} ${why}`, "", ...said].join("\n").trimEnd()) + "\n";
+}
+
+interface Answer {
+  readable: string;
+  raw: string;
+}
+
+export function answerText(command: string, stdout: string, at: Date): Answer {
+  let value: unknown;
+  try {
+    value = JSON.parse(stdout);
+  } catch {
+    // Not what was asked for, but it may still say something.
+    const text = `${comment(`${command} did not print JSON:`)}\n${stdout}`;
+    return { readable: text, raw: text };
+  }
+  const header = `# ${command} · ${at.toLocaleTimeString()}\n`;
+  const none = Array.isArray(value) && !value.length;
+  return {
+    readable: header + (none ? "[]  # none\n" : renderValue(value)),
+    raw: JSON.stringify(value, null, 2) + "\n",
+  };
+}
+
+// What a failed command found before or despite its failure: heph prints a
+// list it could not complete without the closing `]`. `revdeps` ends this way
+// whenever some target of the workspace does not resolve, one with a
+// parameter to fill in included. Undefined when there is nothing to show.
+export function partialList(stdout: string): unknown[] | undefined {
+  try {
+    const value = JSON.parse(`${stdout.trim().replace(/,$/, "")}]`);
+    return Array.isArray(value) && value.length ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+interface Entry {
+  cts: vscode.CancellationTokenSource;
+  promise: Promise<void>;
+  answer?: Answer;
+}
+
+const keyOf = (i: Inspected) => JSON.stringify([i.cwd, i.section, i.addr]);
+
+export class InspectView
+  implements vscode.TextDocumentContentProvider, vscode.CodeLensProvider, vscode.DocumentLinkProvider, vscode.Disposable
+{
+  // By question: the readable and raw documents share an answer, kept while
+  // either is open.
+  private readonly entries = new Map<string, Entry>();
+  private readonly changed = new vscode.EventEmitter<vscode.Uri>();
+  readonly onDidChange = this.changed.event;
+  private readonly disposables: vscode.Disposable[];
+
+  constructor(private readonly activity: HephActivity) {
+    this.disposables = [
+      this.changed,
+      vscode.workspace.registerTextDocumentContentProvider(SCHEME, this),
+      vscode.languages.registerCodeLensProvider({ scheme: SCHEME }, this),
+      vscode.languages.registerDocumentLinkProvider({ scheme: SCHEME }, this),
+      vscode.commands.registerCommand(OPEN_COMMAND, async (args: unknown) => {
+        const what = parseInspected(args);
+        if (what) {
+          const { from, refresh } = args as { from?: unknown; refresh?: unknown };
+          await this.open(what, from === "link" ? "link" : "lens", refresh !== false);
+        }
+      }),
+      vscode.workspace.onDidCloseTextDocument((doc) => {
+        const what = parseInspectUri(doc.uri);
+        if (what && !this.documents(keyOf(what)).length) {
+          this.drop(keyOf(what));
+        }
+      }),
+    ];
+  }
+
+  // The picker's button and command.
+  inspect(addr: string, cwd: string, from: string): Promise<void> {
+    return this.open({ addr, section: "spec", raw: false, cwd }, from, true);
+  }
+
+  // Asks heph again, unless told that the answer at hand will do.
+  private async open(what: Inspected, from: string, refresh: boolean): Promise<void> {
+    trackFeature("inspect_target", from, { section: what.section, raw: what.raw });
+    if (refresh) {
+      this.refresh(keyOf(what));
+    }
+    const doc = await vscode.workspace.openTextDocument(inspectUri(what));
+    await vscode.window.showTextDocument(doc, { preview: true });
+  }
+
+  // Another heph answers now.
+  refreshAll(): void {
+    for (const key of [...this.entries.keys()]) {
+      this.refresh(key);
+    }
+  }
+
+  private refresh(key: string): void {
+    this.drop(key);
+    this.fire(key);
+  }
+
+  private drop(key: string): void {
+    this.entries.get(key)?.cts.cancel();
+    this.entries.delete(key);
+  }
+
+  private documents(key: string): vscode.TextDocument[] {
+    return vscode.workspace.textDocuments.filter((d) => {
+      const what = d.isClosed ? undefined : parseInspectUri(d.uri);
+      return what !== undefined && keyOf(what) === key;
+    });
+  }
+
+  private fire(key: string): void {
+    for (const doc of this.documents(key)) {
+      this.changed.fire(doc.uri);
+    }
+  }
+
+  async provideTextDocumentContent(uri: vscode.Uri): Promise<string> {
+    const what = parseInspectUri(uri);
+    if (!what) {
+      return "# Not a target of this workspace\n";
+    }
+    const entry = this.ask(what);
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      entry.promise,
+      new Promise<void>((resolve) => (timer = setTimeout(resolve, PLACEHOLDER_MS))),
+    ]);
+    clearTimeout(timer);
+    const current = this.entries.get(keyOf(what));
+    if (current !== entry) {
+      // Dropped meanwhile: closed, or asked again.
+      return current ? this.provideTextDocumentContent(uri) : "";
+    }
+    if (entry.answer) {
+      return what.raw ? entry.answer.raw : entry.answer.readable;
+    }
+    void entry.promise.then(() => {
+      if (this.entries.get(keyOf(what)) === entry) {
+        this.changed.fire(uri);
+      }
+    });
+    return `# Running ${commandOf(what)} …\n`;
+  }
+
+  private ask(what: Inspected): Entry {
+    const key = keyOf(what);
+    const known = this.entries.get(key);
+    if (known) {
+      return known;
+    }
+    const entry: Entry = { cts: new vscode.CancellationTokenSource(), promise: Promise.resolve() };
+    this.entries.set(key, entry);
+    entry.promise = this.run(what, entry.cts.token).then((answer) => {
+      entry.answer = answer;
+    });
+    return entry;
+  }
+
+  // Never rejects: a failure is what the document shows.
+  private async run(what: Inspected, token: vscode.CancellationToken): Promise<Answer> {
+    const command = commandOf(what);
+    const failed = (why: string, stderr = "") => {
+      const text = errorText(command, why, stderr);
+      return { readable: text, raw: text };
+    };
+    try {
+      const { code, stdout, stderr } = await this.activity.track(
+        `${what.section} of ${what.addr}`,
+        { auto: false, token },
+        (t) => runHeph([...SECTIONS.get(what.section)!.args(what.addr), "--no-tui"], what.cwd, t, TIMEOUT_MS)
+      );
+      if (code === 0) {
+        return answerText(command, stdout, new Date());
+      }
+      const why = code === null ? "was killed" : `exited ${code}`;
+      const partial = partialList(stdout);
+      if (!partial) {
+        return failed(why, stderr);
+      }
+      return {
+        readable: `${renderValue(partial)}\n# Incomplete:\n${errorText(command, why, stderr)}`,
+        raw: JSON.stringify(partial, null, 2) + "\n",
+      };
+    } catch (err) {
+      return failed(`failed: ${err instanceof Error ? err.message : err}`);
+    }
+  }
+
+  provideCodeLenses(doc: vscode.TextDocument): vscode.CodeLens[] {
+    const what = parseInspectUri(doc.uri);
+    if (!what) {
+      return [];
+    }
+    const top = new vscode.Range(0, 0, 0, 0);
+    const lens = (title: string, tooltip: string, to: Partial<Inspected>, refresh = true) =>
+      new vscode.CodeLens(top, {
+        title,
+        tooltip,
+        command: OPEN_COMMAND,
+        arguments: [{ ...what, ...to, from: "lens", refresh }],
+      });
+    return [
+      ...[...SECTIONS].map(([section, { tooltip }]) =>
+        section === what.section
+          ? new vscode.CodeLens(top, { title: `[${section}]`, tooltip, command: "" })
+          : lens(section, tooltip, { section })
+      ),
+      lens("$(refresh) refresh", "Ask heph again", {}),
+      what.raw
+        ? lens("readable", "Laid out to be read", { raw: false }, false)
+        : lens("raw JSON", "The JSON as heph prints it", { raw: true }, false),
+    ];
+  }
+
+  provideDocumentLinks(doc: vscode.TextDocument): vscode.DocumentLink[] {
+    const what = parseInspectUri(doc.uri);
+    if (!what) {
+      return [];
+    }
+    return addressLinks(doc.getText())
+      .filter(({ addr }) => addr !== what.addr)
+      .map(({ start, end, addr }) => {
+        const args: OpenArgs = { ...what, addr, from: "link" };
+        const link = new vscode.DocumentLink(
+          new vscode.Range(doc.positionAt(start), doc.positionAt(end)),
+          vscode.Uri.parse(`command:${OPEN_COMMAND}?${encodeURIComponent(JSON.stringify([args]))}`)
+        );
+        link.tooltip = `Inspect ${targetName(addr)}`;
+        return link;
+      });
+  }
+
+  dispose(): void {
+    for (const key of [...this.entries.keys()]) {
+      this.drop(key);
+    }
+    for (const d of this.disposables) {
+      d.dispose();
+    }
+  }
+}
+
+function commandOf(what: Inspected): string {
+  return `heph ${SECTIONS.get(what.section)!.args(what.addr).join(" ")}`;
+}

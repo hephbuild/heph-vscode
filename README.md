@@ -22,7 +22,11 @@ repo.
 - **Checked `.hephconfig`.** Completion and validation that match the heph
   version your workspace uses.
 - **Copy target addresses** from a `BUILD` file, or right-click any file or
-  folder to search the targets of its package.
+  folder to search the targets of its package. Each is listed under the first
+  line of its doc.
+- **Inspect targets.** The button on a target in that list, or **heph: inspect
+  target**, shows its spec, definition, dependencies and dependents as heph
+  reports them, laid out to be read, every address a link to that target.
 - **Live sessions.** The *heph sessions* view in the Explorer lists the
   workspace's runs, whether a button, a terminal or an agent started them.
   Click one to attach to it.
@@ -109,7 +113,7 @@ It takes effect at once; events not sent yet are dropped.
 |---|---|
 | `vscode_installed` | once per installation, the first time it runs with telemetry on |
 | `vscode_activated` | the extension starts in a window |
-| `vscode_feature_used` | a command or button is used, with its name (`feature`: `run`, `debug`, `copy_address`, …) and where it was used from (`source`: `lens`, `editor_title`, `test_explorer`, `command`, …). Completion, hover, go to definition, formatting, `.hephconfig` completion and opening the sessions view count once per window. A Test Explorer run has its number of items, attaching to a session whether it was live |
+| `vscode_feature_used` | a command or button is used, with its name (`feature`: `run`, `debug`, `copy_address`, …) and where it was used from (`source`: `lens`, `editor_title`, `test_explorer`, `command`, …). Completion, hover, go to definition, formatting, `.hephconfig` completion and opening the sessions view count once per window. A Test Explorer run has its number of items, attaching to a session whether it was live, inspecting a target which of its sections and whether as raw JSON |
 
 Every event also carries the extension's ID and version, the mode (`v0` or
 `v1`), the editor's name and version, the OS and CPU architecture, the kind of

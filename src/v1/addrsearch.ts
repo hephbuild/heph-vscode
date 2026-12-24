@@ -5,8 +5,15 @@
 
 export interface AddrItem {
   addr: string;
-  // The call that declared it, when the server names one.
+  // The first line of its doc.
+  title?: string;
+  // Where it comes from, when the server says: the call that declared it, or
+  // the container of those no call did.
   call?: string;
+}
+
+export function packageLabel(pkg: string): string {
+  return pkg.startsWith("//") ? pkg : `//${pkg}`;
 }
 
 // `//a/b:name@k=v` → `name`. The package may hold an `@` (`//@heph/bin:dlv`).
@@ -143,6 +150,7 @@ function rank(terms: Term[], item: AddrItem): number {
   const name = targetName(item.addr);
   // The name with its `@k=v` arguments.
   const full = item.addr.slice(colon + 1).toLowerCase();
+  const title = item.title?.toLowerCase();
   const call = item.call?.toLowerCase();
 
   const rankAt = (term: Term, i: number): number => {
@@ -163,11 +171,13 @@ function rank(terms: Term[], item: AddrItem): number {
   for (const term of terms) {
     const ranks = best.map((_, i) => rankAt(term, i));
     if (ranks.every((r) => r === Infinity)) {
-      // Not in the address: the declaring call has no place in the order.
-      if (term.name || term.pkg || !call?.includes(term.text)) {
+      // Not in the address: the doc and the declaring call have no place in
+      // the order. Behind any match of the address, the doc first.
+      const inTitle = title?.includes(term.text);
+      if (term.name || term.pkg || (!inTitle && !call?.includes(term.text))) {
         return Infinity;
       }
-      best = best.map((b) => b + 7);
+      best = best.map((b) => b + (inTitle ? 6.75 : 7));
       continue;
     }
     let before = Infinity;
