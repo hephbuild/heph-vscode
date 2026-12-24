@@ -292,6 +292,21 @@ async function telemetrySink(file: string): Promise<{ url: string; close: () => 
 	return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, close: () => server.close() };
 }
 
+// The extension under the name `nightly.yml` gives it, to load beside the
+// mainline one: everything but package.json is a link to the original.
+function makeNightly(extension: string): string {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'heph-vscode-nightly-'));
+	for (const name of ['dist', 'icons', 'syntaxes', 'node_modules']) {
+		fs.symlinkSync(path.join(extension, name), path.join(dir, name), 'junction');
+	}
+	const pkg = JSON.parse(fs.readFileSync(path.join(extension, 'package.json'), 'utf8'));
+	fs.writeFileSync(
+		path.join(dir, 'package.json'),
+		JSON.stringify({ ...pkg, name: 'heph-nightly', displayName: 'heph (Nightly)' })
+	);
+	return dir;
+}
+
 async function main() {
 	try {
 		// The folder containing the Extension Manifest package.json
@@ -327,7 +342,7 @@ async function main() {
 
 		await runTests({
 			vscodeExecutablePath,
-			extensionDevelopmentPath,
+			extensionDevelopmentPath: [extensionDevelopmentPath, makeNightly(extensionDevelopmentPath)],
 			extensionTestsPath,
 			launchArgs: [workspace.dir],
 			extensionTestsEnv: {
