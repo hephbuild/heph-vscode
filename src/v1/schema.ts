@@ -15,20 +15,23 @@ export function listOf<T extends z.ZodType>(item: T) {
 }
 
 // The items of a list as heph prints one, `[]` for anything else. One it could
-// not complete has no `]`, and maybe a torn last item, but still an item per
-// line.
+// not complete has no `]`; when its last item is torn too, the others are
+// still read as long as they are objects, one per line.
 export function jsonList(text: string): unknown[] {
-  try {
-    const all: unknown = JSON.parse(text);
-    return Array.isArray(all) ? all : [];
-  } catch {
-    return text.split("\n").flatMap((line) => {
-      const json = line.trim().replace(/^[[,]\s*/, "").replace(/\s*[,\]]$/, "");
-      try {
-        return json.startsWith("{") ? [JSON.parse(json) as unknown] : [];
-      } catch {
-        return [];
-      }
-    });
+  for (const whole of [text, `${text.trim().replace(/,$/, "")}]`]) {
+    try {
+      const all: unknown = JSON.parse(whole);
+      return Array.isArray(all) ? all : [];
+    } catch {
+      // Cut short.
+    }
   }
+  return text.split("\n").flatMap((line) => {
+    const json = line.trim().replace(/^[[,]\s*/, "").replace(/\s*[,\]]$/, "");
+    try {
+      return json.startsWith("{") ? [JSON.parse(json) as unknown] : [];
+    } catch {
+      return [];
+    }
+  });
 }

@@ -14,6 +14,8 @@ suite('v1 schemas', () => {
 		assert.deepStrictEqual(jsonList('[{"a":1},{"a":2}]'), [{ a: 1 }, { a: 2 }]);
 		assert.deepStrictEqual(jsonList('[\n{"a":1},\n{"a":2}'), [{ a: 1 }, { a: 2 }]);
 		assert.deepStrictEqual(jsonList('[\n{"a":1},\n{"a":'), [{ a: 1 }], 'a torn last item');
+		assert.deepStrictEqual(jsonList('[\n"//a:b",\n"//c:d",\n'), ['//a:b', '//c:d'], 'items of any type');
+		assert.deepStrictEqual(jsonList('[\n  {\n    "a": 1\n  }\n'), [{ a: 1 }], 'an item over several lines');
 		for (const none of ['', '[', 'null', '{"a":1}', 'oops']) {
 			assert.deepStrictEqual(jsonList(none), [], none);
 		}
