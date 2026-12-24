@@ -7,15 +7,17 @@ import {
   COPY_COMMAND,
   CopyAddressCodeLens,
   CopyTargetAddress,
+  LENS,
   PICK_COMMAND,
   copyAddress,
 } from "./copyaddr";
-import { HephActivity, TOGGLE_COMMAND } from "./activity";
+import { HephActivity, STATUS_BAR, TOGGLE_COMMAND } from "./activity";
 import { FileTargetsStore } from "./filetargets";
 import { RowRunner } from "./runner";
 import { RunCommands } from "./runui";
 import { HephTests } from "./testing";
 import { SessionsView, trackWindowFocus } from "./sessions";
+import { menuOrCommand, trackFeature } from "../telemetry";
 
 export function activate(context: vscode.ExtensionContext) {
   console.log("heph-vscode (v1) is now active!");
@@ -26,7 +28,10 @@ export function activate(context: vscode.ExtensionContext) {
   const activity = new HephActivity(context.workspaceState);
   context.subscriptions.push(
     activity,
-    vscode.commands.registerCommand(TOGGLE_COMMAND, () => activity.setPaused(!activity.paused))
+    vscode.commands.registerCommand(TOGGLE_COMMAND, (from?: unknown) => {
+      trackFeature(activity.paused ? "resume_listing" : "pause_listing", from === STATUS_BAR ? "status_bar" : "command");
+      return activity.setPaused(!activity.paused);
+    })
   );
 
   const lsp = new HephLanguageClient(output, activity);
@@ -81,6 +86,7 @@ export function activate(context: vscode.ExtensionContext) {
 
   context.subscriptions.push(
     vscode.commands.registerCommand("heph.v1.lsp.restart", async () => {
+      trackFeature("restart_language_server", "command");
       try {
         await lsp.restart();
         vscode.window.showInformationMessage("heph: language server restarted");
@@ -92,13 +98,20 @@ export function activate(context: vscode.ExtensionContext) {
 
   const copyTargetAddress = new CopyTargetAddress(lsp, activity, reportFailure);
   context.subscriptions.push(
-    vscode.commands.registerCommand(COPY_TARGET_ADDRESS, (uri?: vscode.Uri) =>
-      copyTargetAddress.run(uri)
-    ),
-    vscode.commands.registerCommand(COPY_COMMAND, (addr: string) => copyAddress(addr)),
-    vscode.commands.registerCommand(PICK_COMMAND, (items: AddrItem[]) =>
-      copyTargetAddress.pickFrom(items)
-    )
+    vscode.commands.registerCommand(COPY_TARGET_ADDRESS, (uri?: vscode.Uri, from?: unknown) => {
+      // The explorer also passes its selection, an array; our own lens says so.
+      const menu = Array.isArray(from) ? "explorer_menu" : from === LENS ? "lens" : "editor_menu";
+      trackFeature("copy_target_address", menuOrCommand(uri, menu));
+      return copyTargetAddress.run(uri);
+    }),
+    vscode.commands.registerCommand(COPY_COMMAND, (addr: string) => {
+      trackFeature("copy_address", "lens");
+      return copyAddress(addr);
+    }),
+    vscode.commands.registerCommand(PICK_COMMAND, (items: AddrItem[]) => {
+      trackFeature("pick_address", "lens");
+      return copyTargetAddress.pickFrom(items);
+    })
   );
 
   const lens = new CopyAddressCodeLens(lsp, activity);

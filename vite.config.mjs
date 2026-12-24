@@ -30,7 +30,7 @@ export default defineConfig(({ mode }) => {
   const dev = mode === "development";
   return {
     build: {
-      target: "node20",
+      target: "node22",
       outDir: "dist",
       emptyOutDir: true,
       minify: !dev,

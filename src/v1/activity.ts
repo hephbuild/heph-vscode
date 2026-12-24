@@ -11,6 +11,8 @@ import * as vscode from "vscode";
 // still go through.
 
 export const TOGGLE_COMMAND = "heph.v1.autoFetch.toggle";
+// The command's argument when the status bar item runs it.
+export const STATUS_BAR = "statusBar";
 
 const PAUSED_KEY = "heph.v1.autoFetchPaused";
 // Context key: the editor title's run/debug buttons show on every file while
@@ -42,7 +44,7 @@ export class HephActivity implements vscode.Disposable {
       999
     );
     this.item.name = "heph";
-    this.item.command = TOGGLE_COMMAND;
+    this.item.command = { command: TOGGLE_COMMAND, title: "heph", arguments: [STATUS_BAR] };
     this.render();
     this.item.show();
     void vscode.commands.executeCommand("setContext", PAUSED_CONTEXT, this.paused_);

@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import { FileTargets, Row, TestNode, debugCounterpart, testTree } from "./rows";
 import { FileTargetsStore } from "./filetargets";
 import { RowRunner } from "./runner";
+import { trackFeature } from "../telemetry";
 
 // The Test Explorer: the rows of each file heph has answered for (the open
 // files), built by `testTree`: file rows as items, symbol rows grouped by
@@ -149,6 +150,7 @@ export class HephTests implements vscode.Disposable {
 
   private async run(req: vscode.TestRunRequest, token: vscode.CancellationToken, debug: boolean): Promise<void> {
     if (declinesRunAll(req)) {
+      trackFeature("run_all_declined", "test_explorer");
       // A row carries no test/run kind, so "everything" would start program
       // rows (a dev server) too. VS Code offers no way to hide Run All.
       void vscode.window.showInformationMessage(
@@ -159,6 +161,7 @@ export class HephTests implements vscode.Disposable {
     }
     const run = this.controller.createTestRun(req);
     const items = this.leaves(req);
+    trackFeature(debug ? "debug" : "run", "test_explorer", { items: items.length });
     for (const item of items) {
       run.enqueued(item);
     }

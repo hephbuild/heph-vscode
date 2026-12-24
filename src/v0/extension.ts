@@ -8,6 +8,7 @@ import EditorExt from "./editorext";
 import { Commands, Settings } from "./consts";
 import InFlight from "./inflight";
 import StatusBar from "./statusbar";
+import { menuOrCommand, trackFeature } from "../telemetry";
 
 export function activate(context: vscode.ExtensionContext) {
   if (context.extensionMode == vscode.ExtensionMode.Development) {
@@ -24,6 +25,7 @@ export function activate(context: vscode.ExtensionContext) {
   
   context.subscriptions.push(
     vscode.commands.registerCommand(Commands.refreshState, async () => {
+      trackFeature("refresh_state", "command");
       invalidateEmitter.fire();
     })
   );
@@ -45,7 +47,8 @@ export function activate(context: vscode.ExtensionContext) {
   );
 
   context.subscriptions.push(
-    vscode.commands.registerCommand(Commands.editorRunConfigs, async () => {
+    vscode.commands.registerCommand(Commands.editorRunConfigs, async (uri?: vscode.Uri) => {
+      trackFeature("run_from_file", menuOrCommand(uri, "editor_title"));
       const configs = editorExt.editorConfigs;
 
       if (configs.length === 0) {
@@ -73,6 +76,7 @@ export function activate(context: vscode.ExtensionContext) {
 
   context.subscriptions.push(
     vscode.commands.registerCommand(Commands.copyAddr, async (addrs: string[]) => {
+      trackFeature(addrs.length > 1 ? "pick_address" : "copy_address", "lens");
       if (addrs.length > 1) {
         const addr = await vscode.window.showQuickPick(addrs, {
           title: "Copy",
