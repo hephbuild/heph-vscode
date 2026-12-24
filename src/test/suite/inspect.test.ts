@@ -5,7 +5,7 @@ import * as vscode from 'vscode';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const yaml: { load(text: string): unknown } = require('js-yaml');
 
-import { answerText, errorText, inspectUri, parseInspectUri, parseInspected, partialList } from '../../v1/inspect';
+import { answerText, elapsed, errorText, inspectUri, parseInspectUri, parseInspected, partialList } from '../../v1/inspect';
 import { addressLinks, renderValue, untag } from '../../v1/render';
 
 suite('v1 rendering JSON', () => {
@@ -170,6 +170,27 @@ suite('v1 inspect documents', function () {
 		await vscode.commands.executeCommand('heph.v1.inspect.open', what('//pay:SLOW'));
 		assert.match(vscode.window.activeTextEditor!.document.getText(), /^# Running heph inspect spec \/\/pay:SLOW/);
 		assert.match((await answered()).getText(), /addr: \/\/pay:SLOW/);
+	});
+
+	test('a running command shows, and can be cancelled', async function () {
+		if (!fake) {
+			this.skip();
+		}
+		await vscode.commands.executeCommand('heph.v1.inspect.open', what('//pay:STUCK', 'revdeps'));
+		const doc = vscode.window.activeTextEditor!.document;
+		const lenses = async () =>
+			(await vscode.commands.executeCommand<vscode.CodeLens[]>('vscode.executeCodeLensProvider', doc.uri)).map((l) => l.command!);
+		const running = await lenses();
+		assert.deepStrictEqual(running.map((c) => c.title).slice(4), ['$(sync~spin) running', '$(circle-slash) cancel']);
+		// Past the notification's delay, so that one is up and has to go.
+		await new Promise((resolve) => setTimeout(resolve, 1500));
+		await vscode.commands.executeCommand(running[5].command, ...running[5].arguments!);
+		assert.strictEqual((await answered()).getText(), '# heph inspect revdeps //pay:STUCK --json was cancelled\n');
+		assert.deepStrictEqual((await lenses()).map((c) => c.title).slice(4), ['$(refresh) refresh', 'raw JSON']);
+	});
+
+	test('elapsed time', () => {
+		assert.deepStrictEqual([1999, 60_000, 125_000].map(elapsed), ['1 s', '1 min 0 s', '2 min 5 s']);
 	});
 
 	test('a real heph answers every section', async function () {

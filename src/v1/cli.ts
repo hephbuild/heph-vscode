@@ -13,13 +13,13 @@ export interface CliResult {
 const MAX_OUTPUT = 32 * 1024 * 1024;
 
 // Runs heph and collects its output, whatever the exit code. Rejects when it
-// does not start, takes longer than `timeoutMs`, prints more than
+// does not start, takes longer than `timeoutMs` (if given), prints more than
 // `MAX_OUTPUT`, or is cancelled (a `CancellationError`).
 export function runHeph(
   args: string[],
   cwd: string,
   token: vscode.CancellationToken,
-  timeoutMs: number
+  timeoutMs?: number
 ): Promise<CliResult> {
   return new Promise((resolve, reject) => {
     if (token.isCancellationRequested) {
@@ -44,10 +44,13 @@ export function runHeph(
     };
     proc.stdout.setEncoding("utf8").on("data", collect(out));
     proc.stderr.setEncoding("utf8").on("data", collect(err));
-    const timer = setTimeout(
-      () => stop(new Error(`\`heph ${args.join(" ")}\` did not finish within ${timeoutMs / 1000} s`)),
-      timeoutMs
-    );
+    const timer =
+      timeoutMs === undefined
+        ? undefined
+        : setTimeout(
+            () => stop(new Error(`\`heph ${args.join(" ")}\` did not finish within ${timeoutMs / 1000} s`)),
+            timeoutMs
+          );
     const sub = token.onCancellationRequested(() => stop(new vscode.CancellationError()));
     const done = () => {
       clearTimeout(timer);

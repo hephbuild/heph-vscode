@@ -27,6 +27,7 @@ repo.
 - **Inspect targets.** The button on a target in that list, or **heph: inspect
   target**, shows its spec, definition, dependencies and dependents as heph
   reports them, laid out to be read, every address a link to that target.
+  A slow one shows its progress and can be cancelled.
 - **Live sessions.** The *heph sessions* view in the Explorer lists the
   workspace's runs, whether a button, a terminal or an agent started them.
   Click one to attach to it.

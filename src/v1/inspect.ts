@@ -16,6 +16,8 @@ import { trackFeature } from "../telemetry";
 export const SCHEME = "heph-inspect";
 // Internal: opens a document (`OpenArgs`), run by the lenses and links.
 export const OPEN_COMMAND = "heph.v1.inspect.open";
+// Internal: stops what a document (`Inspected`) waits for, run by its lens.
+export const CANCEL_COMMAND = "heph.v1.inspect.cancel";
 
 // Only questions that build nothing by themselves: not `outputs`, `hashin` or
 // `hashout`. `spec` and `def` print JSON without `--json`, which older hephs
@@ -27,7 +29,10 @@ const SECTIONS = new Map<string, { args: (addr: string) => string[]; tooltip: st
   ["revdeps", { args: (a) => ["inspect", "revdeps", a, "--json"], tooltip: "What depends on it" }],
 ]);
 
-const TIMEOUT_MS = 60_000;
+// How long a command runs before a notification says so. There is no timeout:
+// `revdeps` looks at the whole workspace, and only the user knows how long that
+// is worth.
+const NOTIFY_MS = 1000;
 // How long a document may take to open before it says it is being asked for.
 const PLACEHOLDER_MS = 300;
 const STDERR_LINES = 30;
@@ -147,11 +152,14 @@ export class InspectView
   private readonly entries = new Map<string, Entry>();
   private readonly changed = new vscode.EventEmitter<vscode.Uri>();
   readonly onDidChange = this.changed.event;
+  private readonly lensesChanged = new vscode.EventEmitter<void>();
+  readonly onDidChangeCodeLenses = this.lensesChanged.event;
   private readonly disposables: vscode.Disposable[];
 
   constructor(private readonly activity: HephActivity) {
     this.disposables = [
       this.changed,
+      this.lensesChanged,
       vscode.workspace.registerTextDocumentContentProvider(SCHEME, this),
       vscode.languages.registerCodeLensProvider({ scheme: SCHEME }, this),
       vscode.languages.registerDocumentLinkProvider({ scheme: SCHEME }, this),
@@ -160,6 +168,12 @@ export class InspectView
         if (what) {
           const { from, refresh } = args as { from?: unknown; refresh?: unknown };
           await this.open(what, from === "link" ? "link" : "lens", refresh !== false);
+        }
+      }),
+      vscode.commands.registerCommand(CANCEL_COMMAND, (args: unknown) => {
+        const what = parseInspected(args);
+        if (what) {
+          this.cancel(what, "lens");
         }
       }),
       vscode.workspace.onDidCloseTextDocument((doc) => {
@@ -184,6 +198,15 @@ export class InspectView
     }
     const doc = await vscode.workspace.openTextDocument(inspectUri(what));
     await vscode.window.showTextDocument(doc, { preview: true });
+  }
+
+  // The document stays, and says so.
+  private cancel(what: Inspected, from: string): void {
+    const entry = this.entries.get(keyOf(what));
+    if (entry && !entry.answer) {
+      trackFeature("cancel_inspect", from, { section: what.section });
+      entry.cts.cancel();
+    }
   }
 
   // Another heph answers now.
@@ -254,8 +277,32 @@ export class InspectView
     this.entries.set(key, entry);
     entry.promise = this.run(what, entry.cts.token).then((answer) => {
       entry.answer = answer;
+      this.lensesChanged.fire();
     });
+    this.lensesChanged.fire();
+    this.notify(what, entry);
     return entry;
+  }
+
+  // A notification counting the seconds, with a Cancel button, once the
+  // command has run for a while; it goes away with it.
+  private notify(what: Inspected, entry: Entry): void {
+    const started = Date.now();
+    const timer = setTimeout(() => {
+      void vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: commandOf(what), cancellable: true },
+        async (progress, token) => {
+          const sub = token.onCancellationRequested(() => this.cancel(what, "notification"));
+          const tick = () => progress.report({ message: elapsed(Date.now() - started) });
+          tick();
+          const ticking = setInterval(tick, 1000);
+          await entry.promise;
+          clearInterval(ticking);
+          sub.dispose();
+        }
+      );
+    }, NOTIFY_MS);
+    void entry.promise.then(() => clearTimeout(timer));
   }
 
   // Never rejects: a failure is what the document shows.
@@ -269,7 +316,7 @@ export class InspectView
       const { code, stdout, stderr } = await this.activity.track(
         `${what.section} of ${what.addr}`,
         { auto: false, token },
-        (t) => runHeph([...SECTIONS.get(what.section)!.args(what.addr), "--no-tui"], what.cwd, t, TIMEOUT_MS)
+        (t) => runHeph([...SECTIONS.get(what.section)!.args(what.addr), "--no-tui"], what.cwd, t)
       );
       if (code === 0) {
         return answerText(command, stdout, new Date());
@@ -284,6 +331,9 @@ export class InspectView
         raw: JSON.stringify(partial, null, 2) + "\n",
       };
     } catch (err) {
+      if (token.isCancellationRequested) {
+        return failed("was cancelled");
+      }
       return failed(`failed: ${err instanceof Error ? err.message : err}`);
     }
   }
@@ -293,6 +343,8 @@ export class InspectView
     if (!what) {
       return [];
     }
+    const entry = this.entries.get(keyOf(what));
+    const running = entry !== undefined && !entry.answer;
     const top = new vscode.Range(0, 0, 0, 0);
     const lens = (title: string, tooltip: string, to: Partial<Inspected>, refresh = true) =>
       new vscode.CodeLens(top, {
@@ -307,10 +359,22 @@ export class InspectView
           ? new vscode.CodeLens(top, { title: `[${section}]`, tooltip, command: "" })
           : lens(section, tooltip, { section })
       ),
-      lens("$(refresh) refresh", "Ask heph again", {}),
-      what.raw
-        ? lens("readable", "Laid out to be read", { raw: false }, false)
-        : lens("raw JSON", "The JSON as heph prints it", { raw: true }, false),
+      ...(running
+        ? [
+            new vscode.CodeLens(top, { title: "$(sync~spin) running", tooltip: commandOf(what), command: "" }),
+            new vscode.CodeLens(top, {
+              title: "$(circle-slash) cancel",
+              tooltip: "Stop heph",
+              command: CANCEL_COMMAND,
+              arguments: [what],
+            }),
+          ]
+        : [
+            lens("$(refresh) refresh", "Ask heph again", {}),
+            what.raw
+              ? lens("readable", "Laid out to be read", { raw: false }, false)
+              : lens("raw JSON", "The JSON as heph prints it", { raw: true }, false),
+          ]),
     ];
   }
 
@@ -340,6 +404,12 @@ export class InspectView
       d.dispose();
     }
   }
+}
+
+// `7 s`, `2 min 5 s`.
+export function elapsed(ms: number): string {
+  const s = Math.floor(ms / 1000);
+  return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
 }
 
 function commandOf(what: Inspected): string {

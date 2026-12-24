@@ -10,7 +10,7 @@ import { downloadAndUnzipVSCode, runTests, runVSCodeCommand } from '@vscode/test
 // A stand-in for heph1 that knows `tool config-schema`, `inspect file --json`
 // (rows for pay/pay_test.go, none elsewhere; logs the path to inspects.log),
 // `inspect spec|def|deps|revdeps` (logs its argv to asks.log; canned JSON, an
-// error for an address saying MISSING, a second's wait for SLOW),
+// error for an address saying MISSING, a second's wait for SLOW, a minute's for STUCK),
 // `version` (what fake-version beside it says) and `run` (logs its argv to
 // runs.log beside itself; exits 3 when an argument says FAIL; with
 // `--prepare`, prints a `PrepareEntry` for the `--endpoint`s and
@@ -78,6 +78,7 @@ if [ "$1" = "inspect" ]; then
 	case "$3" in
 	*MISSING*) echo "error: no target in package" >&2; exit 1 ;;
 	*SLOW*) sleep 1 ;;
+	*STUCK*) exec sleep 60 ;;
 	esac
 	case "$2" in
 	spec) printf '{"spec":{"addr":"%s","config":{"deps":{"Map":{"in":{"String":"//pay:gen"}}}},"labels":[]}}\\n' "$3" ;;
