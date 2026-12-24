@@ -1,7 +1,7 @@
 {
   "name": "heph",
   "displayName": "heph",
-  "description": "",
+  "description": "Run, test and debug heph targets, with completion and docs for BUILD files.",
   "version": "0.0.8",
   "engines": {
     "vscode": "^1.111.0",
@@ -17,7 +17,7 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/hephbuild/heph.git"
+    "url": "https://github.com/hephbuild/heph-vscode.git"
   },
   "publisher": "hephbuild",
   "main": "./dist/extension.js",
