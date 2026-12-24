@@ -180,9 +180,9 @@ function rank(terms: Term[], item: AddrItem): number {
   return Math.min(...best);
 }
 
-// The items matching every term of `query`, best first. At equal rank
-// internal targets come last, then the given order holds; an empty query
-// lists everything that way.
+// The items matching every term of `query`, best first, but internal targets
+// always after the others, however well they match. At equal rank the given
+// order holds; an empty query lists everything that way.
 export function searchAddresses<T extends AddrItem>(items: readonly T[], query: string): T[] {
   const text = query.trim().toLowerCase();
   const terms = parseQuery(text);
@@ -193,6 +193,6 @@ export function searchAddresses<T extends AddrItem>(items: readonly T[], query: 
       internal: isInternal(item.addr) ? 1 : 0,
     }))
     .filter((h) => h.rank !== Infinity)
-    .sort((a, b) => a.rank - b.rank || a.internal - b.internal)
+    .sort((a, b) => a.internal - b.internal || a.rank - b.rank)
     .map((h) => h.item);
 }

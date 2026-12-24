@@ -117,9 +117,30 @@ async function requestDocumentSymbols(
     : client.protocol2CodeConverter.asDocumentSymbols(result as DocumentSymbol[], token);
 }
 
+const TOAST_MS = 3000;
+let closeToast: (() => void) | undefined;
+
+// A notification that goes away by itself, replacing the previous one. VS
+// Code has no timeout for messages, but closes a progress notification when
+// its task ends.
+function toast(message: string): void {
+  closeToast?.();
+  void vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Notification, title: message },
+    (progress) => {
+      // A full bar rather than one running as if work were going on.
+      progress.report({ increment: 100 });
+      return new Promise<void>((resolve) => {
+        closeToast = resolve;
+        setTimeout(resolve, TOAST_MS);
+      });
+    }
+  );
+}
+
 export async function copyAddress(addr: string): Promise<void> {
   await vscode.env.clipboard.writeText(addr);
-  vscode.window.setStatusBarMessage(`heph: copied ${addr}`, 3000);
+  toast(`Copied ${addr}`);
 }
 
 export function packageLabel(pkg: string): string {

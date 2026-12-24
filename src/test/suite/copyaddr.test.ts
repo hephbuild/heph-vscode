@@ -132,10 +132,12 @@ suite('v1 copy target address', () => {
 		assert.deepStrictEqual(searchAddresses(items, 'go_library'), [items[0]]);
 	});
 
-	test('search: internal targets last, but found', () => {
+	test('search: internal targets always last, but found', () => {
 		assert.deepStrictEqual(search('', '//a:_x', '//a:z', '//a:b'), ['//a:z', '//a:b', '//a:_x']);
 		assert.deepStrictEqual(search('gen', '//a:_gen', '//a:run_gen'), ['//a:run_gen', '//a:_gen']);
-		assert.deepStrictEqual(search('_gen', '//a:run_gen', '//a:_gen'), ['//a:_gen', '//a:run_gen']);
+		assert.deepStrictEqual(search('_gen', '//a:_gen', '//a:run_gen'), ['//a:run_gen', '//a:_gen']);
+		// Even behind a match of the package only, and best first among themselves.
+		assert.deepStrictEqual(search('pay', '//pay:_x', '//pay:_pay', '//pay:bin'), ['//pay:bin', '//pay:_pay', '//pay:_x']);
 	});
 
 	test('picker rows: internal targets are drawn as a (dimmed) description', () => {
