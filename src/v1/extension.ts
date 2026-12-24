@@ -1,8 +1,8 @@
 import * as vscode from "vscode";
 import { HephLanguageClient } from "./lsp";
 import { ConfigSchemaProvider } from "./configschema";
+import { AddrItem } from "./addrsearch";
 import {
-  AddrItem,
   COMMAND as COPY_TARGET_ADDRESS,
   COPY_COMMAND,
   CopyAddressCodeLens,
