@@ -56,6 +56,9 @@ export class FileTargetsStore implements vscode.Disposable {
   private readonly invalidated = new vscode.EventEmitter<void>();
   // Cached rows were dropped: ask again.
   readonly onDidInvalidate = this.invalidated.event;
+  private readonly cleared = new vscode.EventEmitter<void>();
+  // Even the last answers were dropped: what was built from them is void.
+  readonly onDidClear = this.cleared.event;
   // This server answered `heph/fileTargets` with MethodNotFound: use the CLI
   // until it restarts.
   private serverLacksMethod = false;
@@ -71,6 +74,7 @@ export class FileTargetsStore implements vscode.Disposable {
     this.disposables = [
       this.resolved,
       this.invalidated,
+      this.cleared,
       lsp.onDidStart(() => {
         this.serverLacksMethod = false;
         this.invalidate();
@@ -240,6 +244,15 @@ export class FileTargetsStore implements vscode.Disposable {
     this.entries.clear();
     this.logged.clear();
     this.invalidated.fire();
+  }
+
+  // Another heph answers now: forgets everything, the last rows too, whose
+  // argv may name the old one.
+  clear(): void {
+    this.last.clear();
+    this.serverLacksMethod = false;
+    this.cleared.fire();
+    this.invalidate();
   }
 
   dispose(): void {

@@ -6,4 +6,6 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## [Unreleased]
 
+- v1: a new heph version (the pin in `.hephconfig`, `heph.bin1`) restarts the language server and refreshes everything heph answered
+- v1: fix `.hephconfig` completion sometimes keeping the old schema after a save
 - Initial release

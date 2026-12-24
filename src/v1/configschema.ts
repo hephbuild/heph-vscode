@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import { execFile } from "child_process";
 import path = require("path");
 import { bin } from "./bin";
+import { ConfigFiles, isConfigFile } from "./version";
 
 // Completion, hover and validation for `.hephconfig` files, from the JSON
 // Schema printed by `heph tool config-schema`.
@@ -28,15 +29,6 @@ const EMPTY_SCHEMA = JSON.stringify({
 
 const DONT_ASK_YAML_KEY = "heph.v1.configSchema.dontAskForYamlExtension";
 
-// The base config, its legacy name, and the profiles laid over them
-// (`ci.hephconfig`), in any directory.
-export function isConfigFile(fsPath: string): boolean {
-  const name = path.basename(fsPath);
-  return name.endsWith(".hephconfig") || name.endsWith(".hephconfig2");
-}
-
-const CONFIG_GLOB = "**/{.hephconfig,.hephconfig2,*.hephconfig,*.hephconfig2}";
-
 interface YamlExtensionAPI {
   registerContributor(
     schema: string,
@@ -57,9 +49,15 @@ export class ConfigSchemaProvider implements vscode.Disposable {
   // Keyed by the directory the config file is in: that is the workspace root
   // whose pin decides which heph prints the schema.
   private readonly entries = new Map<string, Entry>();
+  // The last refresh started per directory: an earlier one that ends after it
+  // is out of date.
+  private readonly refreshes = new Map<string, number>();
   private readonly disposables: vscode.Disposable[] = [];
 
-  constructor(private readonly output: vscode.OutputChannel) {}
+  constructor(
+    private readonly output: vscode.OutputChannel,
+    private readonly configFiles: ConfigFiles
+  ) {}
 
   async register(context: vscode.ExtensionContext): Promise<void> {
     const ext = vscode.extensions.getExtension<YamlExtensionAPI>(YAML_EXTENSION_ID);
@@ -86,20 +84,15 @@ export class ConfigSchemaProvider implements vscode.Disposable {
     );
 
     // The pin lives in the config: a save may move it to a heph with another
-    // schema. A changed `heph.bin1` is another binary altogether.
-    const watcher = vscode.workspace.createFileSystemWatcher(CONFIG_GLOB);
-    this.disposables.push(
-      watcher,
-      watcher.onDidChange((uri) => this.refresh(path.dirname(uri.fsPath))),
-      watcher.onDidCreate((uri) => this.refresh(path.dirname(uri.fsPath))),
-      vscode.workspace.onDidChangeConfiguration((e) => {
-        if (e.affectsConfiguration("heph.bin1")) {
-          for (const dir of this.entries.keys()) {
-            this.refresh(dir);
-          }
-        }
-      })
-    );
+    // schema.
+    this.disposables.push(this.configFiles.onDidChange((uri) => this.refresh(path.dirname(uri.fsPath))));
+  }
+
+  // Another heph answers now: ask it for every schema.
+  refreshAll(): void {
+    for (const dir of this.entries.keys()) {
+      this.refresh(dir);
+    }
   }
 
   private requestSchema(resource: string): string | undefined {
@@ -141,9 +134,13 @@ export class ConfigSchemaProvider implements vscode.Disposable {
       return;
     }
 
+    const id = (this.refreshes.get(dir) ?? 0) + 1;
+    this.refreshes.set(dir, id);
     const next = this.fetch(dir);
+    // Only the last refresh started replaces the entry, so it is still the
+    // one read above.
     void Promise.all([entry.content, next]).then(([prev, content]) => {
-      if (content !== prev && this.entries.get(dir) === entry) {
+      if (content !== prev && this.refreshes.get(dir) === id) {
         this.entries.set(dir, { generation: entry.generation + 1, content: next });
       }
     });

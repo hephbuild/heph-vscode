@@ -60,6 +60,11 @@ export class RunCommands implements vscode.Disposable {
         }
       }),
       store.onDidInvalidate(() => this.scheduleRefresh()),
+      store.onDidClear(() => {
+        this.runPaths.clear();
+        this.debugPaths.clear();
+        this.setPaths();
+      }),
       vscode.workspace.onDidCloseTextDocument((doc) => this.track(doc.uri, undefined)),
     ];
     this.refreshVisible();
@@ -89,9 +94,13 @@ export class RunCommands implements vscode.Disposable {
     set(this.runPaths, rows.some((r) => !isDebugRow(r)));
     set(this.debugPaths, rows.some((r) => isDebugRow(r)));
     if (before !== this.runPaths.has(p) + "," + this.debugPaths.has(p)) {
-      void vscode.commands.executeCommand("setContext", RUN_PATHS, [...this.runPaths]);
-      void vscode.commands.executeCommand("setContext", DEBUG_PATHS, [...this.debugPaths]);
+      this.setPaths();
     }
+  }
+
+  private setPaths(): void {
+    void vscode.commands.executeCommand("setContext", RUN_PATHS, [...this.runPaths]);
+    void vscode.commands.executeCommand("setContext", DEBUG_PATHS, [...this.debugPaths]);
   }
 
   // `heph.run`: a lens click, with the row as its one argument.
