@@ -1,0 +1,31 @@
+name: Test
+
+# Type-check, bundle, lint and the test suite in a real VS Code, against the
+# fake heph of src/test/runTest.ts. The `Test` check is required to merge into
+# master (the "master" ruleset): renaming the job means changing it there too.
+#
+# Not in the devenv shell: the VS Code that the suite downloads needs the
+# runner's own libraries. No credentials, so it also works for forks.
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      # VS Code needs a display; `npm test` compiles, bundles and lints first.
+      - run: xvfb-run -a npm test
