@@ -3,6 +3,7 @@ import { execFile } from "child_process";
 import path = require("path");
 import { bin } from "./bin";
 import { ConfigFiles, isConfigFile } from "./version";
+import { trackFeatureOnce } from "../telemetry";
 
 // Completion, hover and validation for `.hephconfig` files, from the JSON
 // Schema printed by `heph tool config-schema`.
@@ -104,6 +105,7 @@ export class ConfigSchemaProvider implements vscode.Disposable {
     const dir = path.dirname(uri.fsPath);
     let entry = this.entries.get(dir);
     if (!entry) {
+      trackFeatureOnce("config_schema");
       entry = { generation: 0, content: this.fetch(dir) };
       this.entries.set(dir, entry);
     }

@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import { activate as activateV0 } from "./v0/extension";
 import { activate as activateV1 } from "./v1/extension";
+import { startTelemetry, stopTelemetry } from "./telemetry";
 
 type Mode = "v0" | "v1";
 
@@ -32,6 +33,8 @@ export function activate(context: vscode.ExtensionContext) {
     })
   );
 
+  startTelemetry(context, activeMode);
+
   switch (activeMode) {
     case "v1":
       activateV1(context);
@@ -44,4 +47,6 @@ export function activate(context: vscode.ExtensionContext) {
 }
 
 // This method is called when your extension is deactivated
-export function deactivate() {}
+export function deactivate(): Promise<void> {
+  return stopTelemetry();
+}

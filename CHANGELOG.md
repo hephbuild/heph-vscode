@@ -8,4 +8,6 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 - v1: a new heph version (the pin in `.hephconfig`, `heph.bin1`) restarts the language server and refreshes everything heph answered
 - v1: fix `.hephconfig` completion sometimes keeping the old schema after a save
+- Requires VS Code 1.111 or later
+- Anonymous usage telemetry, turned off by `heph.telemetry.enabled` (see the README)
 - Initial release

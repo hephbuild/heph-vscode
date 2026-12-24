@@ -1,6 +1,9 @@
 import * as fs from 'fs';
+import * as http from 'http';
+import { AddressInfo } from 'net';
 import * as os from 'os';
 import * as path from 'path';
+import { gunzipSync } from 'zlib';
 
 import { downloadAndUnzipVSCode, runTests, runVSCodeCommand } from '@vscode/test-electron';
 
@@ -263,6 +266,32 @@ function makeWorkspace(): { dir: string; expectedKeys: string[]; fakeBin?: strin
 	return { dir, expectedKeys, fakeBin };
 }
 
+// Stands in for PostHog: appends the events the extension posts to `file`, one
+// JSON object per line. A real heph under test inherits the endpoint too; its
+// events are ignored.
+async function telemetrySink(file: string): Promise<{ url: string; close: () => void }> {
+	const server = http.createServer((req, res) => {
+		const chunks: Buffer[] = [];
+		req.on('data', (d: Buffer) => chunks.push(d));
+		req.on('end', () => {
+			if (req.url === '/i/v1/analytics/events') {
+				const body = Buffer.concat(chunks);
+				const json = req.headers['content-encoding'] === 'gzip' ? gunzipSync(body) : body;
+				for (const event of JSON.parse(json.toString('utf8')).batch) {
+					if (event.event.startsWith('vscode_')) {
+						fs.appendFileSync(file, JSON.stringify(event) + '\n');
+					}
+				}
+			}
+			// An event with no result counts as delivered.
+			res.setHeader('content-type', 'application/json');
+			res.end('{"results":{}}');
+		});
+	});
+	await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+	return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, close: () => server.close() };
+}
+
 async function main() {
 	try {
 		// The folder containing the Extension Manifest package.json
@@ -290,6 +319,12 @@ async function main() {
 
 		const workspace = makeWorkspace();
 
+		// Outside the workspace, whose files the suite is about. The install ID
+		// goes there too, not to the developer's ~/.config.
+		const telemetryDir = fs.mkdtempSync(path.join(os.tmpdir(), 'heph-vscode-telemetry-'));
+		const telemetryLog = path.join(telemetryDir, 'events.jsonl');
+		const sink = await telemetrySink(telemetryLog);
+
 		await runTests({
 			vscodeExecutablePath,
 			extensionDevelopmentPath,
@@ -297,11 +332,16 @@ async function main() {
 			launchArgs: [workspace.dir],
 			extensionTestsEnv: {
 				HEPH_TEST_WORKSPACE: workspace.dir,
+				HEPH_TEST_TELEMETRY_LOG: telemetryLog,
+				HEPH_TELEMETRY_ENDPOINT: sink.url,
+				HEPH_DISABLE_TELEMETRY: undefined,
+				XDG_CONFIG_HOME: telemetryDir,
 				HEPH_TEST_EXPECTED_KEYS: workspace.expectedKeys.join(','),
 				...(workspace.fakeBin ? { HEPH_TEST_FAKE_BIN: workspace.fakeBin } : {}),
 				...(process.env.HEPH_TEST_GO_PLUGIN && !workspace.fakeBin ? { HEPH_TEST_GO: '1' } : {}),
 			},
 		});
+		sink.close();
 	} catch (err) {
 		console.error('Failed to run tests', err);
 		process.exit(1);
