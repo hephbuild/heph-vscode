@@ -68,6 +68,9 @@ jobs:
           npm pkg set name="heph-nightly"
           npm pkg set displayName="heph (Nightly)"
           npm pkg set version="${{ steps.ver.outputs.version }}"
+          # The Marketplace page opens with a warning that this is not a release.
+          sed -e "s/@SHA@/$(git rev-parse HEAD)/" -e "s/@SHORT_SHA@/$(git rev-parse --short HEAD)/" .github/workflows/nightly-readme.md | cat - README.md > README.nightly.md
+          mv README.nightly.md README.md
 
       - name: Package
         shell: devenv shell bash -- -e {0}
