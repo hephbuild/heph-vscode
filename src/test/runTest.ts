@@ -1,4 +1,6 @@
 import * as fs from 'fs';
+import * as http from 'http';
+import { AddressInfo } from 'net';
 import * as os from 'os';
 import * as path from 'path';
 
@@ -253,6 +255,26 @@ function makeWorkspace(): { dir: string; expectedKeys: string[]; fakeBin?: strin
 	return { dir, expectedKeys, fakeBin };
 }
 
+// Stands in for PostHog: appends the events the extension posts to `file`, one
+// JSON object per line. A real heph under test inherits the endpoint and posts
+// its own events elsewhere on it, which are ignored.
+async function telemetrySink(file: string): Promise<{ url: string; close: () => void }> {
+	const server = http.createServer((req, res) => {
+		let body = '';
+		req.setEncoding('utf8').on('data', (d: string) => (body += d));
+		req.on('end', () => {
+			if (req.url === '/batch/') {
+				for (const event of JSON.parse(body).batch) {
+					fs.appendFileSync(file, JSON.stringify(event) + '\n');
+				}
+			}
+			res.end('{"status":1}');
+		});
+	});
+	await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+	return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, close: () => server.close() };
+}
+
 async function main() {
 	try {
 		// The folder containing the Extension Manifest package.json
@@ -280,6 +302,12 @@ async function main() {
 
 		const workspace = makeWorkspace();
 
+		// Outside the workspace, whose files the suite is about. The install ID
+		// goes there too, not to the developer's ~/.config.
+		const telemetryDir = fs.mkdtempSync(path.join(os.tmpdir(), 'heph-vscode-telemetry-'));
+		const telemetryLog = path.join(telemetryDir, 'events.jsonl');
+		const sink = await telemetrySink(telemetryLog);
+
 		await runTests({
 			vscodeExecutablePath,
 			extensionDevelopmentPath,
@@ -287,11 +315,16 @@ async function main() {
 			launchArgs: [workspace.dir],
 			extensionTestsEnv: {
 				HEPH_TEST_WORKSPACE: workspace.dir,
+				HEPH_TEST_TELEMETRY_LOG: telemetryLog,
+				HEPH_TELEMETRY_ENDPOINT: sink.url,
+				HEPH_DISABLE_TELEMETRY: undefined,
+				XDG_CONFIG_HOME: telemetryDir,
 				HEPH_TEST_EXPECTED_KEYS: workspace.expectedKeys.join(','),
 				...(workspace.fakeBin ? { HEPH_TEST_FAKE_BIN: workspace.fakeBin } : {}),
 				...(process.env.HEPH_TEST_GO_PLUGIN && !workspace.fakeBin ? { HEPH_TEST_GO: '1' } : {}),
 			},
 		});
+		sink.close();
 	} catch (err) {
 		console.error('Failed to run tests', err);
 		process.exit(1);

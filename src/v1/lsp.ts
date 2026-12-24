@@ -43,6 +43,7 @@ import type { CodeLensProviderShape } from "vscode-languageclient/lib/common/cod
 import { bin } from "./bin";
 import { HephActivity } from "./activity";
 import { lensTitle, parseRow, rowTooltip } from "./rows";
+import { trackFeatureOnce } from "../telemetry";
 
 // The heph CLI hosts the language server, speaking LSP over stdio:
 // `heph tool build-lsp`.
@@ -215,6 +216,33 @@ export class HephLanguageClient {
           const resolved = (await next(lens, token)) ?? lens;
           decorateLenses([resolved]);
           return resolved;
+        },
+        // Which language features get used: the first of each in a window,
+        // when it had an answer.
+        provideCompletionItem: async (document, position, context, token, next) => {
+          const result = await next(document, position, context, token);
+          if (result && (Array.isArray(result) ? result : result.items).length) {
+            trackFeatureOnce("completion");
+          }
+          return result;
+        },
+        provideHover: async (document, position, token, next) => {
+          const result = await next(document, position, token);
+          if (result) {
+            trackFeatureOnce("hover");
+          }
+          return result;
+        },
+        provideDefinition: async (document, position, token, next) => {
+          const result = await next(document, position, token);
+          if (result && (!Array.isArray(result) || result.length)) {
+            trackFeatureOnce("definition");
+          }
+          return result;
+        },
+        provideDocumentFormattingEdits: (document, options, token, next) => {
+          trackFeatureOnce("format");
+          return next(document, options, token);
         },
       },
       // What can change a listing: the server refreshes its lenses on these.

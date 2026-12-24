@@ -3,6 +3,7 @@ import { spawn } from "child_process";
 import path = require("path");
 import { ErrorCodes, ResponseError } from "vscode-languageclient/node";
 import { bin } from "./bin";
+import { trackFeature, trackFeatureOnce } from "../telemetry";
 import { HephLanguageClient } from "./lsp";
 
 // This workspace's heph sessions: the `heph/sessions` request, whose rows are
@@ -146,14 +147,22 @@ export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode
     this.disposables = [
       this.view,
       this.changed,
-      this.view.onDidChangeVisibility(() => this.schedule(0)),
+      this.view.onDidChangeVisibility((e) => {
+        if (e.visible) {
+          trackFeatureOnce("sessions_view");
+        }
+        this.schedule(0);
+      }),
       vscode.window.onDidChangeWindowState(() => this.schedule(0)),
       lsp.onDidStart(() => {
         this.serverLacksMethod = false;
         this.schedule(0);
       }),
       vscode.commands.registerCommand(ATTACH, (s?: SessionRow) => this.attach(s)),
-      vscode.commands.registerCommand(REFRESH, () => this.schedule(0)),
+      vscode.commands.registerCommand(REFRESH, () => {
+        trackFeature("refresh_sessions", "command");
+        this.schedule(0);
+      }),
     ];
     this.schedule(0);
   }
@@ -252,6 +261,7 @@ export class SessionsView implements vscode.TreeDataProvider<SessionRow>, vscode
     if (!s?.id) {
       return;
     }
+    trackFeature("attach_session", "sessions_view", { live: isLive(s) });
     const folder = vscode.workspace.workspaceFolders?.[0];
     const terminal = vscode.window.createTerminal({
       name: `heph session ${s.id}`,

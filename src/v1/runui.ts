@@ -3,6 +3,7 @@ import { FileTargets, Row, commandLine, isDebugRow, lensTitle, parseRow, rowLine
 import { FileTargetsStore } from "./filetargets";
 import { RUN_COMMAND } from "./lsp";
 import { RowRunner } from "./runner";
+import { menuOrCommand, trackFeature } from "../telemetry";
 
 // The buttons. The language server's lenses carry `heph.run` with a row as
 // its argument; the rest reach the same rows without scrolling to a lens:
@@ -46,10 +47,22 @@ export class RunCommands implements vscode.Disposable {
   ) {
     this.disposables = [
       vscode.commands.registerCommand(RUN_COMMAND, (row: unknown) => this.runArg(row)),
-      vscode.commands.registerCommand(RUN_FILE, (uri?: vscode.Uri) => this.pickAndRun(uri, false)),
-      vscode.commands.registerCommand(DEBUG_FILE, (uri?: vscode.Uri) => this.pickAndRun(uri, true)),
-      vscode.commands.registerCommand(AT_CURSOR, () => this.atCursor()),
-      vscode.commands.registerCommand(RERUN, () => this.runner.rerunLast()),
+      vscode.commands.registerCommand(RUN_FILE, (uri?: vscode.Uri) => {
+        trackFeature("run", menuOrCommand(uri, "editor_title"));
+        return this.pickAndRun(uri, false);
+      }),
+      vscode.commands.registerCommand(DEBUG_FILE, (uri?: vscode.Uri) => {
+        trackFeature("debug", menuOrCommand(uri, "editor_title"));
+        return this.pickAndRun(uri, true);
+      }),
+      vscode.commands.registerCommand(AT_CURSOR, (uri?: vscode.Uri) => {
+        trackFeature("run_at_cursor", menuOrCommand(uri, "editor_menu"));
+        return this.atCursor();
+      }),
+      vscode.commands.registerCommand(RERUN, (uri?: vscode.Uri) => {
+        trackFeature("rerun", menuOrCommand(uri, "editor_title"));
+        return this.runner.rerunLast();
+      }),
       store.onDidResolve(({ uri, targets }) => this.track(uri, targets)),
       // Ask for what is on screen: the title buttons need rows, and after an
       // invalidation.
@@ -101,6 +114,7 @@ export class RunCommands implements vscode.Disposable {
       void vscode.window.showErrorMessage("heph: this button's row is not one this extension can run; is it up to date?");
       return Promise.resolve(undefined);
     }
+    trackFeature(isDebugRow(row) ? "debug" : "run", "lens");
     const uri = vscode.window.activeTextEditor?.document.uri;
     if (uri) {
       this.lastPicked.set(uri.toString(), runKey(row));

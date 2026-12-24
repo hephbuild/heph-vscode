@@ -180,6 +180,16 @@
           "default": "v1",
           "description": "heph plugin mode. v0 = current heph, v1 = next-gen heph (requires reload)"
         },
+        "heph.telemetry.enabled": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "tags": [
+            "telemetry",
+            "usesOnlineServices"
+          ],
+          "markdownDescription": "Send anonymous usage data: installations, and which features are used. Never target addresses, file paths or anything about the code. Also off while VS Code's own `#telemetry.telemetryLevel#` is not `all`, `HEPH_DISABLE_TELEMETRY` is set, or the workspace's `.hephconfig` sets `telemetry.enabled: false`"
+        },
         "heph.buildfiles.watcher.enabled": {
           "type": "boolean",
           "default": false,

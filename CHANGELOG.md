@@ -6,4 +6,5 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## [Unreleased]
 
+- Anonymous usage telemetry, turned off by `heph.telemetry.enabled` (see the README)
 - Initial release

@@ -29,6 +29,8 @@ export const COMMAND = "heph.v1.copyTargetAddress";
 // Internal, run by the code lenses: copy one address, or pick among a call's.
 export const COPY_COMMAND = "heph.v1.copyAddress";
 export const PICK_COMMAND = "heph.v1.pickAddress";
+// The second argument of `COMMAND` when the paused lens runs it.
+export const LENS = "lens";
 
 const LENS_SETTING = "heph.v1.copyAddr.codelens";
 
@@ -357,7 +359,7 @@ export class CopyAddressCodeLens implements vscode.CodeLensProvider, vscode.Disp
         new vscode.CodeLens(new vscode.Range(0, 0, 0, 0), {
           title: "copy target address… (automatic listing paused)",
           command: COMMAND,
-          arguments: [doc.uri],
+          arguments: [doc.uri, LENS],
         }),
       ];
     }
