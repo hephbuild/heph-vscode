@@ -3,6 +3,7 @@ import { randomUUID } from "crypto";
 import fs = require("fs");
 import os = require("os");
 import path = require("path");
+import { PostHog } from "posthog-node";
 
 // Anonymous, opt-out usage telemetry: how many installations and users the
 // extension has, and which of its features they use. The user-facing account
@@ -26,11 +27,6 @@ const ENDPOINT_ENV = "HEPH_TELEMETRY_ENDPOINT";
 
 const INSTALLATION_KEY = "heph.telemetry.installationId";
 
-const FLUSH_MS = 10_000;
-const FLUSH_AT = 20;
-// Kept while PostHog cannot be reached; the oldest go first.
-const MAX_QUEUED = 200;
-const REQUEST_TIMEOUT_MS = 10_000;
 // VS Code gives `deactivate` about 5 s.
 const SHUTDOWN_MS = 3_000;
 
@@ -39,14 +35,6 @@ const OS_NAMES: Partial<Record<NodeJS.Platform, string>> = { darwin: "Mac OS", w
 const ARCH_NAMES: Partial<Record<NodeJS.Architecture, string>> = { x64: "x86_64", arm64: "aarch64" };
 
 export type Props = Record<string, string | number | boolean>;
-
-interface QueuedEvent {
-  event: string;
-  uuid: string;
-  distinct_id: string;
-  timestamp: string;
-  properties: Props;
-}
 
 export interface Switches {
   // `heph.telemetry.enabled`.
@@ -165,10 +153,7 @@ export function versionProps(version: string): Props {
 }
 
 class Telemetry {
-  private queue: QueuedEvent[] = [];
-  private timer: NodeJS.Timeout | undefined;
-  private sending: Promise<void> | undefined;
-  private stopped = false;
+  private client: PostHog | undefined;
   private readonly seen = new Set<string>();
 
   constructor(
@@ -186,6 +171,24 @@ class Telemetry {
     });
   }
 
+  private connect(): PostHog {
+    const client = new PostHog(API_KEY, {
+      host: this.host,
+      flushAt: 20,
+      flushInterval: 10_000,
+      // Kept while PostHog cannot be reached; the oldest go first.
+      maxQueueSize: 200,
+      isServer: false,
+      // Every request asks the switches again. The client has no way to drop
+      // what it queued before an opt-out, so it is told that was delivered.
+      fetch: async (url, options) =>
+        this.enabled() ? fetch(url, options as RequestInit) : new Response('{"results":{}}'),
+    });
+    // Without a listener each failed batch is logged; offline is no news.
+    client.on("error", () => undefined);
+    return client;
+  }
+
   once(feature: string, props: Props): void {
     if (!this.seen.has(feature)) {
       this.seen.add(feature);
@@ -196,42 +199,33 @@ class Telemetry {
   capture(event: string, props: Props = {}): void {
     try {
       if (!this.enabled()) {
-        this.queue = [];
         return;
       }
       // Minted only while telemetry is on: opted out, nothing is stored.
       if (!this.context.globalState.get<string>(INSTALLATION_KEY)) {
         void this.context.globalState.update(INSTALLATION_KEY, randomUUID());
-        this.push("vscode_installed", {});
+        this.send("vscode_installed", {});
       }
-      this.push(event, props);
-      if (this.queue.length >= FLUSH_AT) {
-        void this.flush();
-      } else {
-        this.schedule();
-      }
+      this.send(event, props);
     } catch {
       // Best effort.
     }
   }
 
-  private push(event: string, props: Props): void {
-    this.queue.push({
+  private send(event: string, props: Props): void {
+    this.client ??= this.connect();
+    this.client.capture({
+      distinctId: userId(process.env, os.homedir()),
       event,
-      uuid: randomUUID(),
-      distinct_id: userId(process.env, os.homedir()),
-      timestamp: new Date().toISOString(),
       properties: { ...this.common(), ...props },
+      options: { process_person_profile: false },
+      disableGeoip: true,
     });
-    this.queue = this.queue.slice(-MAX_QUEUED);
   }
 
   private common(): Props {
     const ext = this.context.extension;
     return {
-      $process_person_profile: false,
-      $geoip_disable: true,
-      $lib: "heph-vscode",
       $os: OS_NAMES[process.platform] ?? process.platform,
       arch: ARCH_NAMES[process.arch] ?? process.arch,
       // The extension's; heph's own is on the CLI's events.
@@ -247,55 +241,9 @@ class Telemetry {
     };
   }
 
-  private schedule(): void {
-    if (!this.stopped) {
-      this.timer ??= setTimeout(() => void this.flush(), FLUSH_MS);
-    }
-  }
-
-  private flush(): Promise<void> {
-    clearTimeout(this.timer);
-    this.timer = undefined;
-    this.sending ??= this.send().finally(() => {
-      this.sending = undefined;
-      if (this.queue.length) {
-        this.schedule();
-      }
-    });
-    return this.sending;
-  }
-
-  // Never rejects.
-  private async send(): Promise<void> {
-    const batch = this.queue;
-    this.queue = [];
-    // Asked again: turned off since, what was queued is dropped, not sent.
-    if (!batch.length || !this.enabled()) {
-      return;
-    }
-    let retry: boolean;
-    try {
-      const res = await fetch(`${this.host}/batch/`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ api_key: API_KEY, batch }),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      });
-      retry = res.status === 429 || res.status >= 500;
-    } catch {
-      retry = true;
-    }
-    if (retry) {
-      // Each event's uuid makes a second delivery harmless.
-      this.queue = [...batch, ...this.queue].slice(-MAX_QUEUED);
-    }
-  }
-
-  // Sends what is left, one try.
+  // Sends what is left.
   async stop(): Promise<void> {
-    this.stopped = true;
-    await this.sending;
-    await this.flush();
+    await this.client?.shutdown(SHUTDOWN_MS);
   }
 }
 
@@ -316,9 +264,7 @@ export function startTelemetry(context: vscode.ExtensionContext, mode: string): 
 export async function stopTelemetry(): Promise<void> {
   const t = telemetry;
   telemetry = undefined;
-  if (t) {
-    await Promise.race([t.stop(), new Promise((resolve) => setTimeout(resolve, SHUTDOWN_MS))]);
-  }
+  await t?.stop().catch(() => undefined);
 }
 
 // Something the user did: a click, a command. `source` is where from.

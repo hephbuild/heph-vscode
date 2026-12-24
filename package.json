@@ -4,7 +4,7 @@
   "description": "",
   "version": "0.0.8",
   "engines": {
-    "vscode": "^1.96.0",
+    "vscode": "^1.111.0",
     "node": ">=22"
   },
   "categories": [
@@ -414,6 +414,7 @@
   },
   "dependencies": {
     "lru-cache": "^11.2.2",
+    "posthog-node": "^6.13.5",
     "vscode-languageclient": "^9.0.1"
   }
 }

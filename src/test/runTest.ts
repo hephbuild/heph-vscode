@@ -3,6 +3,7 @@ import * as http from 'http';
 import { AddressInfo } from 'net';
 import * as os from 'os';
 import * as path from 'path';
+import { gunzipSync } from 'zlib';
 
 import { downloadAndUnzipVSCode, runTests, runVSCodeCommand } from '@vscode/test-electron';
 
@@ -256,19 +257,25 @@ function makeWorkspace(): { dir: string; expectedKeys: string[]; fakeBin?: strin
 }
 
 // Stands in for PostHog: appends the events the extension posts to `file`, one
-// JSON object per line. A real heph under test inherits the endpoint and posts
-// its own events elsewhere on it, which are ignored.
+// JSON object per line. A real heph under test inherits the endpoint too; its
+// events are ignored.
 async function telemetrySink(file: string): Promise<{ url: string; close: () => void }> {
 	const server = http.createServer((req, res) => {
-		let body = '';
-		req.setEncoding('utf8').on('data', (d: string) => (body += d));
+		const chunks: Buffer[] = [];
+		req.on('data', (d: Buffer) => chunks.push(d));
 		req.on('end', () => {
-			if (req.url === '/batch/') {
-				for (const event of JSON.parse(body).batch) {
-					fs.appendFileSync(file, JSON.stringify(event) + '\n');
+			if (req.url === '/i/v1/analytics/events') {
+				const body = Buffer.concat(chunks);
+				const json = req.headers['content-encoding'] === 'gzip' ? gunzipSync(body) : body;
+				for (const event of JSON.parse(json.toString('utf8')).batch) {
+					if (event.event.startsWith('vscode_')) {
+						fs.appendFileSync(file, JSON.stringify(event) + '\n');
+					}
 				}
 			}
-			res.end('{"status":1}');
+			// An event with no result counts as delivered.
+			res.setHeader('content-type', 'application/json');
+			res.end('{"results":{}}');
 		});
 	});
 	await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));

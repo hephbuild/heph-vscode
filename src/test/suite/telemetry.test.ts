@@ -116,7 +116,8 @@ suite('telemetry events', function () {
 		);
 		assert.strictEqual(new Set(all.map((e) => e.distinct_id)).size, 1);
 		for (const e of all) {
-			assert.strictEqual(e.properties.$process_person_profile, false);
+			assert.strictEqual(e.options.process_person_profile, false);
+			assert.strictEqual(e.properties.$geoip_disable, true);
 			assert.ok(e.properties.installation_id);
 			assert.strictEqual(e.properties.version, vscode.extensions.getExtension('hephbuild.heph')!.packageJSON.version);
 		}
@@ -125,10 +126,15 @@ suite('telemetry events', function () {
 		assert.ok(!text.includes('//'), text);
 	});
 
-	test('nothing is sent while heph.telemetry.enabled is off, nor after for what happened then', async () => {
-		await setEnabled(false);
+	test('turned off: what was queued is dropped, and what happens then is never sent', async () => {
 		const before = toggles().length;
+		await toggle();
+		await setEnabled(false);
 		try {
+			await toggle();
+			// Past the flush of the first toggle.
+			await new Promise((resolve) => setTimeout(resolve, 12_000));
+			assert.strictEqual(toggles().length, before);
 			await toggle();
 		} finally {
 			await setEnabled(undefined);
