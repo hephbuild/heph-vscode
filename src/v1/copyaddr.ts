@@ -13,9 +13,10 @@ import {
 } from "vscode-languageclient/node";
 import { HephLanguageClient } from "./lsp";
 import { HephActivity } from "./activity";
-import { AddrItem, isInternal, packageLabel, searchAddresses } from "./addrsearch";
+import { AddrItem, packageLabel } from "./addrsearch";
 import { folderOf } from "./cli";
 import { PackageTargets, packageTitles, rowTitles } from "./titles";
+import { PickerView, createPickerPanel } from "./pickerview";
 
 // `heph: copy target address`: a searchable list of target addresses, the
 // chosen one copied to the clipboard; `heph: inspect target` is the same list,
@@ -190,55 +191,6 @@ export async function copyAddress(addr: string): Promise<void> {
   toast(`Copied ${addr}`);
 }
 
-// An en space. The zero-width space before it keeps VS Code from trimming it
-// when matching, which would shift the highlights by a character.
-export const LABEL_PAD = "\u200b\u2002";
-
-interface AddrPick extends vscode.QuickPickItem, AddrItem {}
-
-const addrOf = (row: AddrPick | vscode.QuickPickItem | undefined) => (row && "addr" in row ? row.addr : undefined);
-
-const INSPECT_BUTTON: vscode.QuickInputButton = {
-  iconPath: new vscode.ThemeIcon("info"),
-  tooltip: "Inspect target",
-};
-
-// A picker row: the doc's title with the address below it, or the address
-// alone (`pickRows` adds where the target comes from). VS Code has no colour for a row, but draws descriptions
-// dimmed (until the row is focused; hardly at all in light themes), so an
-// internal target is all description. A description starts half an em in, so
-// the other rows start with `LABEL_PAD`, as wide, to line up. `alwaysShow`
-// turns VS Code's own filter off: what is listed is `searchAddresses`'s to
-// decide.
-export function pickItem({ addr, title, call }: AddrItem): AddrPick {
-  const heading = title ?? addr;
-  const row = isInternal(addr)
-    ? { label: "", description: heading }
-    : { label: LABEL_PAD + heading };
-  return {
-    ...row,
-    detail: title === undefined ? undefined : LABEL_PAD + addr,
-    buttons: [INSPECT_BUTTON],
-    addr,
-    title,
-    call,
-    alwaysShow: true,
-  };
-}
-
-// The rows, with where targets come from at the far right: the one thing VS
-// Code puts there is a separator's label, on the first row after it. So
-// neighbours from one call are a section, and say it once.
-export function pickRows<T extends AddrItem & vscode.QuickPickItem>(
-  picks: readonly T[]
-): (T | vscode.QuickPickItem)[] {
-  return picks.flatMap((pick, i) =>
-    pick.call === (i ? picks[i - 1].call : undefined)
-      ? [pick]
-      : [{ label: pick.call ?? "", kind: vscode.QuickPickItemKind.Separator }, pick]
-  );
-}
-
 interface Listing {
   items: AddrItem[];
   // The placeholder when `items` is empty.
@@ -261,7 +213,11 @@ type Loader = (
 export type PickAction = "copy" | "inspect";
 
 export class TargetPicker {
+  // The one open, if any.
+  private view: PickerView | undefined;
+
   constructor(
+    private readonly extensionUri: vscode.Uri,
     private readonly lsp: HephLanguageClient,
     private readonly activity: HephActivity,
     private readonly output: vscode.OutputChannel,
@@ -386,94 +342,54 @@ export class TargetPicker {
     }
   }
 
-  // Shows the picker at once, busy (VS Code's spinner) until `load` settles,
-  // which may take a while: the server evaluates the package. Hiding it
-  // cancels the request.
+  // Shows the picker at once, busy until `load` settles, which may take a
+  // while: the server evaluates the package. Closing it cancels the request.
   private pick(
     action: PickAction,
     uri: vscode.Uri | undefined,
     title: string,
     load: Loader
   ): Promise<void> {
-    const qp = vscode.window.createQuickPick<AddrPick | vscode.QuickPickItem>();
-    qp.title = title;
-    qp.placeholder = "Listing targets…";
-    // Only for VS Code's highlighting of the match.
-    qp.matchOnDescription = true;
-    qp.matchOnDetail = true;
-    // Keeps the order of `items`. Not in the typings, but settable by any
-    // extension; without it VS Code moves its own matches first.
-    (qp as { sortByLabel?: boolean }).sortByLabel = false;
-    qp.busy = true;
-    let all: AddrPick[] = [];
-    let shown: AddrPick[] = [];
-    const refresh = () => {
-      shown = searchAddresses(all, qp.value);
-      qp.items = pickRows(shown);
-    };
-    // Titles that come after the list: the rows stay where they are, and so
-    // does the user in them.
-    const addTitles = (titles: Map<string, string>) => {
-      if (!all.some((i) => titles.has(i.addr))) {
-        return;
-      }
-      const active = addrOf(qp.activeItems[0]);
-      all = all.map((i) => pickItem({ addr: i.addr, call: i.call, title: titles.get(i.addr) ?? i.title }));
-      qp.keepScrollPosition = true;
-      refresh();
-      const row = shown.find((i) => i.addr === active);
-      if (row) {
-        qp.activeItems = [row];
-      }
-      qp.keepScrollPosition = false;
-    };
-    const inspect = async (addr: string, from: string) => {
-      qp.hide();
-      const cwd = folderOf(uri);
-      if (cwd) {
-        await this.inspect(addr, cwd, from);
-      }
-    };
+    this.view?.dispose();
+    const view = new PickerView(createPickerPanel(this.extensionUri, title), {
+      title,
+      placeholder: "Listing targets…",
+      busy: true,
+      items: [],
+    });
+    this.view = view;
     const cts = new vscode.CancellationTokenSource();
 
     return new Promise<void>((resolve) => {
-      qp.onDidAccept(async () => {
-        // Enter can overtake the list for the last keystrokes: a selection
-        // the query excludes is from the previous one.
-        const selected = qp.selectedItems[0];
-        const chosen = shown.find((i) => i.addr === addrOf(selected)) ?? shown[0];
-        if (!chosen) {
+      view.onDidPick(async ({ addr, inspect }) => {
+        view.dispose();
+        if (!inspect && action === "copy") {
+          await copyAddress(addr);
           return;
         }
-        if (action === "inspect") {
-          await inspect(chosen.addr, "picker");
-          return;
+        const cwd = folderOf(uri);
+        if (cwd) {
+          await this.inspect(addr, cwd, inspect ? "picker_button" : "picker");
         }
-        qp.hide();
-        await copyAddress(chosen.addr);
       });
-      qp.onDidTriggerItemButton(({ item }) => {
-        const addr = addrOf(item);
-        return addr && inspect(addr, "picker_button");
-      });
-      qp.onDidChangeValue(refresh);
-      qp.onDidHide(() => {
+      view.onDidClose(() => {
         cts.cancel();
         cts.dispose();
-        qp.dispose();
+        if (this.view === view) {
+          this.view = undefined;
+        }
         resolve();
       });
-      qp.show();
 
       void (async () => {
         try {
-          const listing = await load(cts.token, (message) => {
-            qp.placeholder = message ? `Listing targets… ${message}` : "Listing targets…";
-          });
-          if (cts.token.isCancellationRequested) {
-            return;
-          }
-          all = listing.items.map(pickItem);
+          const listing = await load(cts.token, (message) =>
+            view.update({ placeholder: message ? `Listing targets… ${message}` : "Listing targets…" })
+          );
+          let items = listing.items;
+          const addTitles = (titles: Map<string, string>) => {
+            items = items.map((i) => ({ ...i, title: titles.get(i.addr) ?? i.title }));
+          };
           if (listing.titles) {
             let timer: NodeJS.Timeout | undefined;
             const early = await Promise.race([
@@ -481,34 +397,32 @@ export class TargetPicker {
               new Promise<undefined>((r) => (timer = setTimeout(() => r(undefined), TITLES_MS))),
             ]);
             clearTimeout(timer);
-            if (cts.token.isCancellationRequested) {
-              return;
-            }
             if (early) {
               addTitles(early);
             } else {
               void listing.titles.then((late) => {
-                if (!cts.token.isCancellationRequested) {
+                if (late.size) {
                   addTitles(late);
+                  view.update({ items });
                 }
               });
             }
           }
-          refresh();
-          qp.placeholder = listing.items.length
-            ? action === "inspect"
-              ? "Pick a target to inspect"
-              : "Pick a target to copy its address"
-            : listing.empty;
-          if (listing.title) {
-            qp.title = listing.title;
-          }
-          qp.busy = false;
+          view.update({
+            items,
+            placeholder: !items.length
+              ? listing.empty
+              : action === "inspect"
+                ? "Pick a target to inspect"
+                : "Pick a target to copy its address",
+            ...(listing.title ? { title: listing.title } : {}),
+            busy: false,
+          });
         } catch (err) {
           if (cts.token.isCancellationRequested) {
             return;
           }
-          qp.hide();
+          view.dispose();
           await this.reportFailure("heph: failed to list targets", err);
         }
       })();

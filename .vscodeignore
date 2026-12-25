@@ -4,6 +4,7 @@
 **
 
 !dist/extension.js
+!dist/webview/**
 !icons/**
 !syntaxes/**
 !LICENSE.md

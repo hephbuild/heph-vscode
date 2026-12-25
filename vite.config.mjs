@@ -32,7 +32,8 @@ export default defineConfig(({ mode }) => {
     build: {
       target: "node22",
       outDir: "dist",
-      emptyOutDir: true,
+      // Not while watching: dist/webview is another build's.
+      emptyOutDir: !dev,
       minify: !dev,
       sourcemap: dev,
       lib: {

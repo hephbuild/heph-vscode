@@ -8,7 +8,7 @@ export default [
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
-    files: ["src/**/*.ts"],
+    files: ["src/**/*.{ts,tsx}"],
     rules: {
       "@typescript-eslint/naming-convention": "warn",
       // CLAUDE.md mandates `import x = require("...")` for node builtins.
