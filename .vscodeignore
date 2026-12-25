@@ -1,10 +1,11 @@
 # Everything is excluded except the bundled output and the assets package.json
-# references (icons, syntaxes). Source is bundled into dist/ by vite, so src/,
+# references (icons, syntaxes) or a webview loads (media). Source is bundled into dist/ by vite, so src/,
 # node_modules/ and tooling are not shipped.
 **
 
 !dist/extension.js
 !icons/**
+!media/**
 !syntaxes/**
 !LICENSE.md
 !README.md

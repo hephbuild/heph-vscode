@@ -313,7 +313,7 @@ async function telemetrySink(file: string): Promise<{ url: string; close: () => 
 // mainline one: everything but package.json is a link to the original.
 function makeNightly(extension: string): string {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'heph-vscode-nightly-'));
-	for (const name of ['dist', 'icons', 'syntaxes', 'node_modules']) {
+	for (const name of ['dist', 'icons', 'media', 'syntaxes', 'node_modules']) {
 		fs.symlinkSync(path.join(extension, name), path.join(dir, name), 'junction');
 	}
 	const pkg = JSON.parse(fs.readFileSync(path.join(extension, 'package.json'), 'utf8'));

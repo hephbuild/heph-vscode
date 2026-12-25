@@ -3,8 +3,9 @@ import * as vscode from 'vscode';
 
 import { isInternal, packageLabel, searchAddresses, targetName } from '../../v1/addrsearch';
 import {
-	LABEL_PAD, addressesFromSymbols, compactCall, isCallLabel, lensSpecs, lensTitle, pickItem, pickRows,
+	PICK_COMMAND, addressesFromSymbols, compactCall, isCallLabel, lensSpecs, lensTitle,
 } from '../../v1/copyaddr';
+import { MAX_ROWS, PickerView, pickerRows } from '../../v1/pickerview';
 import { PackageTargets, QueryRows, queryTitles, rowTitles } from '../../v1/titles';
 
 function sym(
@@ -214,30 +215,103 @@ suite('v1 copy target address', () => {
 		assert.deepStrictEqual(search('pay', '//pay:_x', '//pay:_pay', '//pay:bin'), ['//pay:bin', '//pay:_pay', '//pay:_x']);
 	});
 
-	test('picker rows: internal targets are drawn as a (dimmed) description', () => {
-		const pub = pickItem({ addr: '//a:x', call: 'f()' });
-		assert.deepStrictEqual([pub.label, pub.description, pub.alwaysShow], [`${LABEL_PAD}//a:x`, undefined, true]);
-		const internal = pickItem({ addr: '//a:_x', call: 'f()' });
-		assert.deepStrictEqual([internal.label, internal.description, internal.addr], ['', '//a:_x', '//a:_x']);
-		assert.strictEqual(pickItem({ addr: '//a:_x' }).description, '//a:_x');
-		assert.strictEqual(pub.detail, undefined);
+	test('picker rows: where targets come from, in short, once per run of the same', () => {
+		const call = 'gen_std_deploy_helm(image_name = "x", image_bu…';
+		const rows = pickerRows([
+			{ addr: '//a:v' }, { addr: '//a:w', call }, { addr: '//a:_x', title: 'Gen', call }, { addr: '//a:y', call: 'other targets' }, { addr: '//a:z' },
+		]);
+		assert.deepStrictEqual(rows.map((r) => r.source?.label), [undefined, 'gen_std_deploy_helm', undefined, 'other targets', undefined]);
+		assert.strictEqual(rows[1].source?.full, call);
+		assert.deepStrictEqual(rows.map((r) => r.internal), [false, false, true, false, false]);
+		assert.strictEqual(rows[2].title, 'Gen');
 	});
 
-	test('picker rows: the doc title above the address, a button on each', () => {
-		const pub = pickItem({ addr: '//a:x', title: 'Run x', call: 'f()' });
-		assert.deepStrictEqual([pub.label, pub.description, pub.detail], [`${LABEL_PAD}Run x`, undefined, `${LABEL_PAD}//a:x`]);
-		assert.strictEqual(pub.buttons?.length, 1);
-		const internal = pickItem({ addr: '//a:_x', title: 'Gen', call: 'f()' });
-		assert.deepStrictEqual([internal.label, internal.description, internal.detail], ['', 'Gen', `${LABEL_PAD}//a:_x`]);
+	// The page's side of the messages, without a page.
+	function fakePanel() {
+		const received = new vscode.EventEmitter<unknown>();
+		const viewState = new vscode.EventEmitter<void>();
+		const disposed = new vscode.EventEmitter<void>();
+		const posted: { query: string; rows: { addr: string }[]; hidden: number; busy: boolean }[] = [];
+		const panel = {
+			title: '',
+			visible: true,
+			webview: { onDidReceiveMessage: received.event, postMessage: async (m: never) => posted.push(m) },
+			onDidChangeViewState: viewState.event,
+			onDidDispose: disposed.event,
+			dispose: () => disposed.fire(),
+		};
+		const view = new PickerView(panel as unknown as vscode.WebviewPanel, { title: 't', placeholder: 'p', busy: true, items: [] });
+		const picked: { addr: string; inspect: boolean }[] = [];
+		let closed = 0;
+		view.onDidPick((p) => picked.push(p));
+		view.onDidClose(() => closed++);
+		return { view, panel, posted, picked, viewState, send: (m: unknown) => received.fire(m), closed: () => closed };
+	}
+
+	test('picker: sends nothing before the page listens, then the matches of each query', () => {
+		const p = fakePanel();
+		p.view.update({ items: [{ addr: '//a:x' }, { addr: '//a:y' }], busy: false });
+		assert.strictEqual(p.posted.length, 0);
+		p.send({ type: 'ready' });
+		assert.deepStrictEqual(p.posted.at(-1)?.rows.map((r) => r.addr), ['//a:x', '//a:y']);
+		p.send({ type: 'query', query: ':y' });
+		assert.deepStrictEqual(p.posted.at(-1)?.rows.map((r) => r.addr), ['//a:y']);
+		// Titles that come later keep the search.
+		p.view.update({ items: [{ addr: '//a:x' }, { addr: '//a:y', title: 'Y' }] });
+		assert.deepStrictEqual([p.posted.at(-1)?.query, p.posted.at(-1)?.rows.length], [':y', 1]);
 	});
 
-	test('picker rows: where targets come from, once per run of the same', () => {
-		const picks = [
-			{ addr: '//a:v' }, { addr: '//a:w', call: 'f()' }, { addr: '//a:x', call: 'f()' }, { addr: '//a:y', call: 'g()' }, { addr: '//a:z' },
-		].map(pickItem);
-		assert.deepStrictEqual(
-			pickRows(picks).map((r) => (r.kind === vscode.QuickPickItemKind.Separator ? `-- ${r.label}` : r.label.replace(LABEL_PAD, ''))),
-			['//a:v', '-- f()', '//a:w', '//a:x', '-- g()', '//a:y', '-- ', '//a:z']
-		);
+	test('picker: sends a long list in part, and says how much is left', () => {
+		const p = fakePanel();
+		p.view.update({ items: Array.from({ length: MAX_ROWS + 7 }, (_, i) => ({ addr: `//a:t${i}` })) });
+		p.send({ type: 'ready' });
+		assert.deepStrictEqual([p.posted[0].rows.length, p.posted[0].hidden], [MAX_ROWS, 7]);
+	});
+
+	test('picker: picks the selected row, or the best match when the query excludes it', () => {
+		const p = fakePanel();
+		p.view.update({ items: [{ addr: '//a:x' }, { addr: '//a:y' }] });
+		p.send({ type: 'pick', query: '', addr: '//a:y', inspect: true });
+		p.send({ type: 'pick', query: ':y', addr: '//a:x', inspect: false });
+		p.send({ type: 'pick', query: 'nothing', addr: '//a:x', inspect: false });
+		p.send({ type: 'pick' });
+		assert.deepStrictEqual(p.picked, [{ addr: '//a:y', inspect: true }, { addr: '//a:y', inspect: false }]);
+	});
+
+	test('picker: closes on Escape and when another tab covers it, once', () => {
+		const p = fakePanel();
+		p.send({ type: 'close' });
+		p.view.dispose();
+		p.view.update({ busy: false });
+		assert.strictEqual(p.closed(), 1);
+
+		const q = fakePanel();
+		q.panel.visible = false;
+		q.viewState.fire();
+		assert.strictEqual(q.closed(), 1);
+	});
+
+	test('picker: one tab at a time, gone when closed', async function () {
+		this.timeout(20_000);
+		const tabs = () =>
+			vscode.window.tabGroups.all.flatMap((g) => g.tabs).filter((t) => t.input instanceof vscode.TabInputWebview);
+		// The tabs lag behind the panels: a replaced one is listed for a while.
+		const until = async (what: string, done: () => boolean) => {
+			for (let i = 0; i < 100 && !done(); i++) {
+				await new Promise((r) => setTimeout(r, 50));
+			}
+			assert.ok(done(), what);
+		};
+		await until('no tab at first', () => tabs().length === 0);
+		const items = [{ addr: '//a:x' }, { addr: '//a:y' }];
+		const first = vscode.commands.executeCommand(PICK_COMMAND, items);
+		await until('a first tab', () => tabs().length === 1);
+		const [old] = tabs();
+		const second = vscode.commands.executeCommand(PICK_COMMAND, items);
+		await first;
+		await until('a second tab instead', () => tabs().length === 1 && tabs()[0] !== old);
+		await vscode.window.tabGroups.close(tabs());
+		await second;
+		await until('no tab left', () => tabs().length === 0);
 	});
 });

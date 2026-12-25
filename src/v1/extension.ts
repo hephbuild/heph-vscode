@@ -132,6 +132,7 @@ export function activate(context: vscode.ExtensionContext) {
   );
 
   const picker = new TargetPicker(
+    context.extensionUri,
     lsp,
     activity,
     output,

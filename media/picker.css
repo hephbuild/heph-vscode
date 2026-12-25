@@ -1,0 +1,156 @@
+* {
+  box-sizing: border-box;
+}
+
+body {
+  max-width: 1000px;
+  margin: 0 auto;
+  padding: 0 16px 16px;
+  font: var(--vscode-font-size) / 1.5 var(--vscode-font-family);
+  color: var(--vscode-foreground);
+}
+
+header {
+  position: sticky;
+  top: 0;
+  padding: 12px 0 8px;
+  background: var(--vscode-editor-background);
+}
+
+h1 {
+  margin: 0 0 8px;
+  font-size: inherit;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+#query {
+  width: 100%;
+  padding: 6px 8px;
+  font: inherit;
+  color: var(--vscode-input-foreground);
+  background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, transparent);
+  border-radius: 4px;
+}
+
+#query:focus {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+
+#query::placeholder {
+  color: var(--vscode-input-placeholderForeground);
+}
+
+#busy {
+  height: 2px;
+  margin-top: 2px;
+  background: var(--vscode-progressBar-background);
+  animation: busy 1s ease-in-out infinite alternate;
+}
+
+@keyframes busy {
+  from {
+    opacity: 0.2;
+  }
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.row:hover {
+  color: var(--vscode-list-hoverForeground);
+  background: var(--vscode-list-hoverBackground);
+}
+
+.row[aria-selected="true"] {
+  color: var(--vscode-quickInputList-focusForeground, var(--vscode-list-activeSelectionForeground));
+  background: var(--vscode-quickInputList-focusBackground, var(--vscode-list-activeSelectionBackground));
+  outline: 1px solid var(--vscode-contrastActiveBorder, transparent);
+  outline-offset: -1px;
+}
+
+.text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.title:empty {
+  display: none;
+}
+
+.title:not(:empty) + .addr,
+.source {
+  opacity: 0.7;
+}
+
+.row.internal .text {
+  opacity: 0.6;
+}
+
+.row[aria-selected="true"] :is(.text, .addr, .source) {
+  opacity: 1;
+}
+
+.source {
+  flex: none;
+  max-width: 25%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.85em;
+}
+
+.source:empty {
+  display: none;
+}
+
+mark {
+  font-weight: 600;
+  color: var(--vscode-list-highlightForeground);
+  background: none;
+}
+
+.row[aria-selected="true"] mark {
+  color: inherit;
+}
+
+button {
+  display: flex;
+  flex: none;
+  padding: 2px;
+  color: inherit;
+  background: none;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+  visibility: hidden;
+}
+
+.row:is(:hover, [aria-selected="true"]) button {
+  visibility: visible;
+}
+
+button:hover {
+  background: var(--vscode-toolbar-hoverBackground);
+}
+
+#note {
+  margin: 8px;
+  color: var(--vscode-descriptionForeground);
+}
+
+/* The address matters more. */
+@media (max-width: 400px) {
+  .source {
+    display: none;
+  }
+}
