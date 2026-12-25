@@ -84,7 +84,7 @@
 }
 
 .row[aria-selected="true"] {
-  --mark-color: inherit;
+  --mark-color: currentColor;
   color: var(--vscode-quickInputList-focusForeground, var(--vscode-list-activeSelectionForeground));
   background: var(--vscode-quickInputList-focusBackground, var(--vscode-list-activeSelectionBackground));
   outline: 1px solid var(--vscode-contrastActiveBorder, transparent);
