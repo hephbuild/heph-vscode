@@ -5,6 +5,7 @@ import { isInternal, packageLabel, searchAddresses, targetName } from '../../v1/
 import {
 	PICK_COMMAND, addressesFromSymbols, compactCall, isCallLabel, lensSpecs, lensTitle,
 } from '../../v1/copyaddr';
+import { parts } from '../../webview/text';
 import { MAX_ROWS, PickerView, pickerRows } from '../../v1/pickerview';
 import { PackageTargets, QueryRows, queryTitles, rowTitles } from '../../v1/titles';
 
@@ -224,6 +225,14 @@ suite('v1 copy target address', () => {
 		assert.strictEqual(rows[1].source?.full, call);
 		assert.deepStrictEqual(rows.map((r) => r.internal), [false, false, true, false, false]);
 		assert.strictEqual(rows[2].title, 'Gen');
+	});
+
+	test('page text: marks what the search matched, breaks after punctuation', () => {
+		const show = (text: string, query: string) =>
+			parts(text, query).map((p) => (p.marked ? `[${p.text}]` : p.text) + (p.breaks ? '|' : '')).join('');
+		assert.strictEqual(show('//a/b:deploy_dev5', 'DEP dev5'), '//|a/|b:|[dep]loy_|[dev5]');
+		assert.strictEqual(show('Run it: now', ''), 'Run it:| now');
+		assert.strictEqual(show('', 'x'), '');
 	});
 
 	// The page's side of the messages, without a page.

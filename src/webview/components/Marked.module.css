@@ -1,0 +1,5 @@
+.mark {
+  font-weight: 600;
+  color: var(--mark-color, var(--vscode-list-highlightForeground));
+  background: none;
+}

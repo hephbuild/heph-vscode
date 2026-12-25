@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<!-- The shell of every page. `src/v1/webpage.ts` fills in the {{…}}. -->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src {{csp}}; script-src {{csp}};"
+    />
+    <base href="{{base}}" />
+    <script type="module" src="./main.tsx"></script>
+  </head>
+  <body data-page="{{page}}"></body>
+</html>

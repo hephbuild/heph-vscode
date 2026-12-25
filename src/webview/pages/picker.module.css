@@ -1,0 +1,108 @@
+.picker {
+  display: flex;
+  flex-direction: column;
+  max-width: 1000px;
+  height: 100vh;
+  margin: 0 auto;
+  padding: 12px 16px 0;
+}
+
+.picker h1 {
+  margin: 0 0 8px;
+  font-size: inherit;
+  overflow-wrap: anywhere;
+}
+
+.progress {
+  flex: none;
+  height: 2px;
+  margin: 2px 0 4px;
+}
+
+.progress.busy {
+  background: var(--vscode-progressBar-background);
+  animation: busy 1s ease-in-out infinite alternate;
+}
+
+@keyframes busy {
+  from {
+    opacity: 0.2;
+  }
+}
+
+.scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.row:hover {
+  color: var(--vscode-list-hoverForeground);
+  background: var(--vscode-list-hoverBackground);
+}
+
+.text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.below,
+.source {
+  opacity: 0.7;
+}
+
+.internal .text {
+  opacity: 0.6;
+}
+
+.source {
+  flex: none;
+  max-width: 25%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.85em;
+}
+
+.row button {
+  visibility: hidden;
+}
+
+.row:hover button,
+.row[aria-selected="true"] button {
+  visibility: visible;
+}
+
+.row[aria-selected="true"] {
+  --mark-color: inherit;
+  color: var(--vscode-quickInputList-focusForeground, var(--vscode-list-activeSelectionForeground));
+  background: var(--vscode-quickInputList-focusBackground, var(--vscode-list-activeSelectionBackground));
+  outline: 1px solid var(--vscode-contrastActiveBorder, transparent);
+  outline-offset: -1px;
+}
+
+.row[aria-selected="true"] :is(.text, .below, .source) {
+  opacity: 1;
+}
+
+.picker p {
+  margin: 8px;
+  color: var(--vscode-descriptionForeground);
+}
+
+/* The address matters more. */
+@media (max-width: 400px) {
+  .source {
+    display: none;
+  }
+}
