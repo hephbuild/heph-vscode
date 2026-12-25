@@ -51,8 +51,10 @@ jobs:
       - uses: cachix/install-nix-action@v31
         with:
           extra_nix_config: fallback = true
+      # Pinned (in every workflow): the channel's latest may not be in the binary
+      # cache, or not even build.
       - name: Install devenv.sh
-        run: nix profile add nixpkgs#devenv
+        run: nix profile add github:NixOS/nixpkgs/1e69be93f90631933f1b6cb823bc985c152d2575#devenv
 
       - name: Install deps
         shell: devenv shell bash -- -e {0}
