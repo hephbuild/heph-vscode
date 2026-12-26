@@ -13,10 +13,11 @@ import {
   copyAddress,
 } from "./copyaddr";
 import { HephActivity, STATUS_BAR, TOGGLE_COMMAND } from "./activity";
-import { InspectView } from "./inspect";
+import { InspectView, TARGETS_COMMAND, parseTargets } from "./inspect";
 import { FileTargetsStore } from "./filetargets";
 import { RowRunner } from "./runner";
-import { RunCommands } from "./runui";
+import { InspectRows, RunCommands } from "./runui";
+import { rowTargets } from "./rows";
 import { HephTests } from "./testing";
 import { SessionsView, trackWindowFocus } from "./sessions";
 import { ConfigFiles, VersionTracker, askVersion } from "./version";
@@ -64,13 +65,26 @@ export function activate(context: vscode.ExtensionContext) {
     void reportFailure("heph: failed to start language server", err);
   });
 
+  const inspect = new InspectView(activity);
+  context.subscriptions.push(inspect);
+
+  const picker = new TargetPicker(
+    context.extensionUri,
+    lsp,
+    activity,
+    output,
+    (addr, cwd, from) => inspect.inspect(addr, cwd, from),
+    reportFailure
+  );
+  const inspectRows: InspectRows = (rows, uri, from) => picker.inspectFrom(rowTargets(rows), uri, from);
+
   const store = new FileTargetsStore(lsp, activity, output);
   const runner = new RowRunner(context.workspaceState, output);
   context.subscriptions.push(
     store,
     runner,
-    new RunCommands(store, runner, reportFailure),
-    new HephTests(store, runner),
+    new RunCommands(store, runner, inspectRows, reportFailure),
+    new HephTests(store, runner, inspectRows),
     // The server's lenses are asked for again when what hides them changes.
     activity.onDidChangePaused(() => lsp.refreshLenses()),
     vscode.workspace.onDidChangeConfiguration((e) => {
@@ -81,9 +95,6 @@ export function activate(context: vscode.ExtensionContext) {
     new SessionsView(lsp, output),
     trackWindowFocus(lsp)
   );
-
-  const inspect = new InspectView(activity);
-  context.subscriptions.push(inspect);
 
   const configFiles = new ConfigFiles();
   const configSchema = new ConfigSchemaProvider(output, configFiles);
@@ -131,14 +142,6 @@ export function activate(context: vscode.ExtensionContext) {
     })
   );
 
-  const picker = new TargetPicker(
-    context.extensionUri,
-    lsp,
-    activity,
-    output,
-    (addr, cwd, from) => inspect.inspect(addr, cwd, from),
-    reportFailure
-  );
   context.subscriptions.push(
     vscode.commands.registerCommand(COPY_TARGET_ADDRESS, (uri?: vscode.Uri, from?: unknown) => {
       // The explorer also passes its selection, an array; our own lens says so.
@@ -149,6 +152,12 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.commands.registerCommand(INSPECT_COMMAND, (uri?: vscode.Uri) => {
       trackFeature("pick_inspect_target", menuOrCommand(uri, "menu"));
       return picker.run("inspect", uri);
+    }),
+    vscode.commands.registerCommand(TARGETS_COMMAND, async (args: unknown) => {
+      const targets = parseTargets(args);
+      if (targets) {
+        await picker.inspectFrom(targets.items, vscode.Uri.parse(targets.uri), "lens");
+      }
     }),
     vscode.commands.registerCommand(COPY_COMMAND, (addr: string) => {
       trackFeature("copy_address", "lens");

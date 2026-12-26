@@ -258,6 +258,12 @@ suite('v1 lenses (real heph)', function () {
 			[1, '$(play) Run test'],
 			[3, '$(play) Run test'],
 		]);
+		const all = await vscode.commands.executeCommand<vscode.CodeLens[]>('vscode.executeCodeLensProvider', uri);
+		assert.deepStrictEqual(
+			all.map((l) => [l.range.start.line, l.command!.title]),
+			got.flatMap(([line, title]) => [[line, title], [line, '$(info) inspect']]),
+			'an inspect lens after each'
+		);
 
 		// Unsaved: only the buffer the client syncs has the new line.
 		const edit = new vscode.WorkspaceEdit();

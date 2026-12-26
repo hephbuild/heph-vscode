@@ -12,6 +12,7 @@
 import path = require("path");
 import { z } from "zod";
 import { jsonList, listOf } from "./schema";
+import type { AddrItem } from "./addrsearch";
 
 // 1-based.
 const Line = z.number().int().min(1).nullish().transform((v) => v ?? null);
@@ -133,6 +134,17 @@ export function rowsAtLine(rows: Row[], line0: number): Row[] {
     const l = rowLines(r);
     return l !== undefined && l.start <= line0 && line0 <= l.end;
   });
+}
+
+// The targets behind some rows, each once, for the picker and inspect view.
+export function rowTargets(rows: Row[]): AddrItem[] {
+  const items = new Map<string, AddrItem>();
+  for (const { addr, title } of rows) {
+    if (!items.has(addr)) {
+      items.set(addr, title === addr ? { addr } : { addr, title });
+    }
+  }
+  return [...items.values()];
 }
 
 // The endpoints a Debug click can attach to: a label in the extension's

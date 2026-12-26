@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import { z } from "zod";
 import { HephActivity } from "./activity";
 import { runHeph } from "./cli";
-import { targetName } from "./addrsearch";
+import { AddrItem, targetName } from "./addrsearch";
 import { addressLinks, renderValue } from "./render";
 import { jsonList } from "./schema";
 import { trackFeature } from "../telemetry";
@@ -20,6 +20,32 @@ export const SCHEME = "heph-inspect";
 export const OPEN_COMMAND = "heph.v1.inspect.open";
 // Internal: stops what a document (`Inspected`) waits for, run by its lens.
 export const CANCEL_COMMAND = "heph.v1.inspect.cancel";
+
+// Internal: inspects what a button is about (`TargetsArgs`), run by the lens
+// beside it. Several targets open the picker.
+export const TARGETS_COMMAND = "heph.v1.inspect.targets";
+
+const TargetsArgs = z.object({
+  items: z
+    .array(z.object({ addr: z.string(), title: z.string().optional(), call: z.string().optional() }))
+    .min(1),
+  // The file the lens is in.
+  uri: z.string(),
+});
+
+export function parseTargets(v: unknown): z.infer<typeof TargetsArgs> | undefined {
+  return TargetsArgs.safeParse(v).data;
+}
+
+export function inspectLens(range: vscode.Range, items: AddrItem[], uri: vscode.Uri): vscode.CodeLens {
+  const args: z.input<typeof TargetsArgs> = { items, uri: uri.toString() };
+  return new vscode.CodeLens(range, {
+    title: "$(info) inspect",
+    tooltip: `Spec, definition and dependencies of ${items.length === 1 ? items[0].addr : `one of ${items.length} targets`}`,
+    command: TARGETS_COMMAND,
+    arguments: [args],
+  });
+}
 
 // Only questions that build nothing by themselves: not `outputs`, `hashin` or
 // `hashout`. `spec` and `def` print JSON without `--json`, which older hephs
@@ -41,7 +67,8 @@ const STDERR_LINES = 30;
 
 // From a URI or a command link, which anything may have written.
 const InspectedSchema = z.object({
-  addr: z.string().regex(/^\/\/[^\s:]*:\S+$/),
+  // An argument's value holds spaces only when quoted: `//a:t@test="a b"`.
+  addr: z.string().regex(/^\/\/[^\s:]*:(?:[^\s"]|"(?:[^"\\\r\n]|\\.)*")+$/),
   section: z.string().refine((s) => SECTIONS.has(s)),
   // The JSON as heph printed it, indented.
   raw: z.boolean().default(false),
@@ -175,7 +202,7 @@ export class InspectView
     ];
   }
 
-  // The picker's button and command.
+  // From anywhere that names a target: `from` says where, for telemetry.
   inspect(addr: string, cwd: string, from: string): Promise<void> {
     return this.open({ addr, section: "spec", raw: false, cwd }, from, true);
   }

@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import { FileTargets, Row, TestNode, debugCounterpart, testTree } from "./rows";
 import { FileTargetsStore } from "./filetargets";
 import { RowRunner } from "./runner";
+import type { InspectRows } from "./runui";
 import { trackFeature } from "../telemetry";
 
 // The Test Explorer: the rows of each file heph has answered for (the open
@@ -15,6 +16,9 @@ import { trackFeature } from "../telemetry";
 //
 // The ranges also give VS Code's own test UI: a gutter icon on each symbol's
 // line, and "Test: Run Test at Cursor" / "Run Tests in Current File".
+
+// An item's context menu, and its gutter icon's: inspect its target.
+export const INSPECT_TEST = "heph.v1.actions.inspectTest";
 
 // "Run All" (no `include`) starts nothing; a run of chosen items (a file, a
 // test, "Run Tests in Current File", "Run Test at Cursor") does.
@@ -34,7 +38,8 @@ export class HephTests implements vscode.Disposable {
 
   constructor(
     private readonly store: FileTargetsStore,
-    private readonly runner: RowRunner
+    private readonly runner: RowRunner,
+    inspectRows: InspectRows
   ) {
     this.controller.createRunProfile(
       "Run",
@@ -59,6 +64,12 @@ export class HephTests implements vscode.Disposable {
     };
     this.disposables = [
       this.controller,
+      vscode.commands.registerCommand(INSPECT_TEST, async (item?: vscode.TestItem) => {
+        const rows = item ? this.leaves([item]).flatMap((i) => this.data.get(i)?.row ?? []) : [];
+        if (item?.uri && rows.length) {
+          await inspectRows(rows, item.uri, "test_explorer");
+        }
+      }),
       store.onDidResolve(({ uri, targets }) => {
         // A failed request keeps what was there.
         if (targets) {
@@ -134,9 +145,9 @@ export class HephTests implements vscode.Disposable {
     return ft ? debugCounterpart(ft.rows, d.row) : undefined;
   }
 
-  // What a request runs: every item with a row under what it includes.
-  private leaves(req: vscode.TestRunRequest): vscode.TestItem[] {
-    const excluded = new Set(req.exclude ?? []);
+  // Every item with a row under `include`.
+  private leaves(include: readonly vscode.TestItem[], exclude: readonly vscode.TestItem[] = []): vscode.TestItem[] {
+    const excluded = new Set(exclude);
     const out: vscode.TestItem[] = [];
     const visit = (item: vscode.TestItem) => {
       if (excluded.has(item)) {
@@ -148,7 +159,7 @@ export class HephTests implements vscode.Disposable {
       }
       item.children.forEach(visit);
     };
-    req.include?.forEach(visit);
+    include.forEach(visit);
     return out;
   }
 
@@ -164,7 +175,7 @@ export class HephTests implements vscode.Disposable {
       return;
     }
     const run = this.controller.createTestRun(req);
-    const items = this.leaves(req);
+    const items = this.leaves(req.include ?? [], req.exclude);
     trackFeature(debug ? "debug" : "run", "test_explorer", { items: items.length });
     for (const item of items) {
       run.enqueued(item);

@@ -42,7 +42,8 @@ import {
 import type { CodeLensProviderShape } from "vscode-languageclient/lib/common/codeLens";
 import { bin } from "./bin";
 import { HephActivity } from "./activity";
-import { lensTitle, parseRow, rowTooltip } from "./rows";
+import { inspectLens } from "./inspect";
+import { Row, lensTitle, parseRow, rowTargets, rowTooltip } from "./rows";
 import { trackFeatureOnce } from "../telemetry";
 
 // The heph CLI hosts the language server, speaking LSP over stdio:
@@ -120,6 +121,18 @@ function decorateLenses(lenses: vscode.CodeLens[]): vscode.CodeLens[] {
   return lenses;
 }
 
+// One more lens on each line with `heph.run` lenses: inspect what they run.
+export function inspectLenses(lenses: vscode.CodeLens[], uri: vscode.Uri): vscode.CodeLens[] {
+  const lines = new Map<number, { range: vscode.Range; rows: Row[] }>();
+  for (const { command, range } of lenses) {
+    const row = command?.command === RUN_COMMAND ? parseRow(command.arguments?.[0]) : undefined;
+    if (row) {
+      const rows = lines.get(range.start.line)?.rows ?? [];
+      lines.set(range.start.line, { range, rows: [...rows, row] });
+    }
+  }
+  return [...lines.values()].map(({ range, rows }) => inspectLens(range, rowTargets(rows), uri));
+}
 
 export class HephLanguageClient {
   private client: LanguageClient | undefined;
@@ -209,7 +222,10 @@ export class HephLanguageClient {
           return this.activity.track(
             `targets attached to ${vscode.workspace.asRelativePath(document.uri)}`,
             { auto: true, token },
-            async (t) => decorateLenses((await next(document, t)) ?? [])
+            async (t) => {
+              const lenses = decorateLenses((await next(document, t)) ?? []);
+              return [...lenses, ...inspectLenses(lenses, document.uri)];
+            }
           );
         },
         resolveCodeLens: async (lens, token, next) => {

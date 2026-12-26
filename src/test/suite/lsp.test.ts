@@ -49,6 +49,10 @@ suite('v1 language server (real heph)', function () {
 		assert.ok(titles.includes('copy //app:a'), `got [${titles.join(', ')}]`);
 		assert.ok(titles.includes('copy address (3 targets)'), `got [${titles.join(', ')}]`);
 
+		// One beside each.
+		const count = (start: string) => titles.filter((t) => t.startsWith(start)).length;
+		assert.strictEqual(count('$(info) inspect'), count('copy '), `got [${titles.join(', ')}]`);
+
 		await vscode.commands.executeCommand('heph.v1.autoFetch.toggle');
 		try {
 			const paused = await waitForLenses(uri, (t) => t.length === 1, 10_000);

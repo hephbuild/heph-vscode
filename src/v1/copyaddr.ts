@@ -17,6 +17,8 @@ import { AddrItem, packageLabel } from "./addrsearch";
 import { folderOf } from "./cli";
 import { PackageTargets, packageTitles, rowTitles } from "./titles";
 import { PickerView, createPickerPanel } from "./pickerview";
+import { inspectLens } from "./inspect";
+import { trackFeature } from "../telemetry";
 
 // `heph: copy target address`: a searchable list of target addresses, the
 // chosen one copied to the clipboard; `heph: inspect target` is the same list,
@@ -263,6 +265,20 @@ export class TargetPicker {
     }));
   }
 
+  // The targets some button is about: one opens at once, several are picked
+  // from. `uri` is the file the button is in.
+  async inspectFrom(items: AddrItem[], uri: vscode.Uri, from: string): Promise<void> {
+    if (items.length === 1) {
+      const cwd = folderOf(uri);
+      if (cwd) {
+        await this.inspect(items[0].addr, cwd, from);
+      }
+      return;
+    }
+    trackFeature("pick_inspect_target", from);
+    await this.pick("inspect", uri, "heph: inspect target", async () => ({ items, empty: "No targets" }));
+  }
+
   private async documentTargets(
     client: LanguageClient,
     doc: vscode.TextDocument,
@@ -432,7 +448,8 @@ export class TargetPicker {
 
 // A lens on each call that declared targets: one target copies at once,
 // several open the picker on that call's list. Paused, each BUILD file gets a
-// single lens that lists on demand.
+// single lens that lists on demand. Beside each, a lens inspects the same
+// targets.
 //
 // The lenses send their own request, tracked as automatic, rather than read
 // `vscode.executeDocumentSymbolProvider`: VS Code caches that per document
@@ -497,15 +514,15 @@ export class CopyAddressCodeLens implements vscode.CodeLensProvider, vscode.Disp
     if (token.isCancellationRequested) {
       return [];
     }
-    return lensSpecs(symbols, textOf(doc, version)).map(
-      ({ range, items }) =>
-        new vscode.CodeLens(
-          range,
-          items.length === 1
-            ? { title: lensTitle(items), command: COPY_COMMAND, arguments: [items[0].addr] }
-            : { title: lensTitle(items), command: PICK_COMMAND, arguments: [items] }
-        )
-    );
+    return lensSpecs(symbols, textOf(doc, version)).flatMap(({ range, items }) => [
+      new vscode.CodeLens(
+        range,
+        items.length === 1
+          ? { title: lensTitle(items), command: COPY_COMMAND, arguments: [items[0].addr] }
+          : { title: lensTitle(items), command: PICK_COMMAND, arguments: [items] }
+      ),
+      inspectLens(range, items, doc.uri),
+    ]);
   }
 
   dispose(): void {
