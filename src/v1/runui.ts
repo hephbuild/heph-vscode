@@ -12,7 +12,7 @@ import { menuOrCommand, trackFeature } from "../telemetry";
 //   and "heph: debug…" pick among the file's rows, those at the cursor
 //   first; "rerun last" repeats the last click from anywhere.
 // - The editor context menu: "heph: run at cursor…" for the code the cursor
-//   is in.
+//   is in, and "heph: inspect attached target…" for what heph knows of it.
 //
 // The Test Explorer (testing.ts) adds VS Code's own gutter icons, "Run Test
 // at Cursor" and "Run Tests in Current File".
@@ -20,6 +20,7 @@ import { menuOrCommand, trackFeature } from "../telemetry";
 export const RUN_FILE = "heph.v1.actions.run";
 export const DEBUG_FILE = "heph.v1.actions.debug";
 export const AT_CURSOR = "heph.v1.actions.atCursor";
+export const INSPECT = "heph.v1.actions.inspect";
 export const RERUN = "heph.v1.actions.rerun";
 
 // The `resourcePath`s whose last rows have run or debug buttons, for the
@@ -27,6 +28,14 @@ export const RERUN = "heph.v1.actions.rerun";
 // show per editor, split editors included.
 const RUN_PATHS = "heph.v1.actions.runPaths";
 const DEBUG_PATHS = "heph.v1.actions.debugPaths";
+
+// Opens the inspect view on the rows' target, or a picker of several.
+export type InspectRows = (rows: Row[], uri: vscode.Uri, from: string) => Promise<void>;
+
+const INSPECT_BUTTON: vscode.QuickInputButton = {
+  iconPath: new vscode.ThemeIcon("info"),
+  tooltip: "Inspect target",
+};
 
 interface RowItem extends vscode.QuickPickItem {
   row: Row;
@@ -43,6 +52,7 @@ export class RunCommands implements vscode.Disposable {
   constructor(
     private readonly store: FileTargetsStore,
     private readonly runner: RowRunner,
+    private readonly inspectRows: InspectRows,
     private readonly reportFailure: (message: string, err: unknown) => Promise<void>
   ) {
     this.disposables = [
@@ -59,6 +69,9 @@ export class RunCommands implements vscode.Disposable {
         trackFeature("run_at_cursor", menuOrCommand(uri, "editor_menu"));
         return this.atCursor();
       }),
+      vscode.commands.registerCommand(INSPECT, (uri?: vscode.Uri) =>
+        this.inspectAttached(uri, menuOrCommand(uri, "editor_menu"))
+      ),
       vscode.commands.registerCommand(RERUN, (uri?: vscode.Uri) => {
         trackFeature("rerun", menuOrCommand(uri, "editor_title"));
         return this.runner.rerunLast();
@@ -134,7 +147,7 @@ export class RunCommands implements vscode.Disposable {
   private async document(uri?: vscode.Uri): Promise<vscode.TextDocument | undefined> {
     uri = uri instanceof vscode.Uri ? uri : vscode.window.activeTextEditor?.document.uri;
     if (!uri) {
-      void vscode.window.showErrorMessage("heph: open a file to run what is attached to it.");
+      void vscode.window.showErrorMessage("heph: open a file to use what is attached to it.");
       return undefined;
     }
     const key = uri.toString();
@@ -201,6 +214,25 @@ export class RunCommands implements vscode.Disposable {
     return here.length === 1 ? this.runRow(here[0], ed.document.uri) : this.pickFrom(here, ed.document.uri);
   }
 
+  // What is at the cursor or, when nothing is, in the whole file.
+  private async inspectAttached(uri: vscode.Uri | undefined, from: string): Promise<void> {
+    const doc = await this.document(uri);
+    const ft = doc && (await this.targetsOf(doc));
+    if (!ft) {
+      return;
+    }
+    const line = this.cursorLine(doc);
+    const here = line === undefined ? [] : rowsAtLine(ft.rows, line);
+    const rows = here.length ? here : ft.rows;
+    if (!rows.length) {
+      void vscode.window.showInformationMessage(
+        `heph: nothing attached to ${vscode.workspace.asRelativePath(doc.uri)}${skippedNote(ft)}.`
+      );
+      return;
+    }
+    await this.inspectRows(rows, doc.uri, from);
+  }
+
   private runRow(row: Row, uri: vscode.Uri | undefined): Promise<number | undefined> {
     if (uri) {
       this.lastPicked.set(uri.toString(), runKey(row));
@@ -216,6 +248,7 @@ export class RunCommands implements vscode.Disposable {
       label: r.at.symbol ? `${lensTitle(r)} ${r.at.symbol}` : lensTitle(r),
       description: note ? `${r.addr} · ${note}` : r.addr,
       detail: commandLine(r.argv),
+      buttons: uri ? [INSPECT_BUTTON] : [],
       row: r,
     });
     const at = (r: Row) => `line ${r.at.line}`;
@@ -242,6 +275,12 @@ export class RunCommands implements vscode.Disposable {
         const sel = qp.selectedItems[0];
         resolve(sel && "row" in sel ? sel : undefined);
         qp.hide();
+      });
+      qp.onDidTriggerItemButton(({ item: on }) => {
+        qp.hide();
+        if (uri && "row" in on) {
+          void this.inspectRows([on.row], uri, "run_picker_button");
+        }
       });
       qp.onDidHide(() => {
         resolve(undefined);

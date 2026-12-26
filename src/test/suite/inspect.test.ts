@@ -5,7 +5,10 @@ import * as vscode from 'vscode';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const yaml: { load(text: string): unknown } = require('js-yaml');
 
-import { answerText, elapsed, errorText, inspectUri, parseInspectUri, parseInspected, partialList } from '../../v1/inspect';
+import {
+	answerText, elapsed, errorText, inspectLens, inspectUri, parseInspectUri, parseInspected, parseTargets, partialList,
+} from '../../v1/inspect';
+import { inspectLenses } from '../../v1/lsp';
 import { addressLinks, renderValue, untag } from '../../v1/render';
 
 suite('v1 rendering JSON', () => {
@@ -114,7 +117,9 @@ suite('v1 inspect documents', function () {
 		assert.deepStrictEqual(parseInspectUri(vscode.Uri.parse(inspectUri(w).toString())), w);
 		assert.strictEqual(inspectUri(w).path, '/a/b/c@f=__d:e.def.json');
 		assert.strictEqual(inspectUri(what('//:c')).path, '/c.spec.yaml');
-		for (const bad of [what('--help'), what('//a:b c'), what('//a:b', 'outputs'), { ...what('//a:b'), cwd: '/' }, null]) {
+		const quoted = what('//a:t@test="adds \\"two\\" numbers",x=1');
+		assert.deepStrictEqual(parseInspectUri(vscode.Uri.parse(inspectUri(quoted).toString())), quoted);
+		for (const bad of [what('--help'), what('//a:b c'), what('//a:t@test="a b'), what('//a:b', 'outputs'), { ...what('//a:b'), cwd: '/' }, null]) {
 			assert.strictEqual(parseInspected(bad), undefined, JSON.stringify(bad));
 		}
 	});
@@ -187,6 +192,49 @@ suite('v1 inspect documents', function () {
 		await vscode.commands.executeCommand(running[5].command, ...running[5].arguments!);
 		assert.strictEqual((await answered()).getText(), '# heph inspect revdeps //pay:STUCK --json was cancelled\n');
 		assert.deepStrictEqual((await lenses()).map((c) => c.title).slice(4), ['$(refresh) refresh', 'raw JSON']);
+	});
+
+	const lensesOf = (args: [number, object][]) =>
+		args.map(([line, row]) => new vscode.CodeLens(new vscode.Range(line, 0, line, 1), { title: '', command: 'heph.run', arguments: [row] }));
+
+	test('beside the run lenses: one inspect lens per line, for what they run', () => {
+		const row = (addr: string, title: string) => ({ addr, title, at: { kind: 'line', line: 1, end_line: null, symbol: null }, argv: ['heph', 'run', addr], cwd: '/' });
+		const uri = vscode.Uri.file('/w/x_test.go');
+		const other = new vscode.CodeLens(new vscode.Range(5, 0, 5, 1), { title: 'x', command: 'other' });
+		const run = lensesOf([[2, row('//a:run', 'Run test')], [2, row('//a:debug', 'Debug test')], [4, row('//a:run', 'Run test')]]);
+		const got = inspectLenses([...run, other], uri);
+		assert.deepStrictEqual(got.map((l) => [l.range.start.line, l.command!.arguments![0]]), [
+			[2, { uri: uri.toString(), items: [{ addr: '//a:run', title: 'Run test' }, { addr: '//a:debug', title: 'Debug test' }] }],
+			[4, { uri: uri.toString(), items: [{ addr: '//a:run', title: 'Run test' }] }],
+		]);
+		assert.strictEqual(parseTargets({ uri: 'x', items: [] }), undefined);
+	});
+
+	test('from a lens and from the code at the cursor: one target opens, several are picked from', async function () {
+		if (!fake) {
+			this.skip();
+		}
+		const uri = vscode.Uri.file(path.join(ws, 'pay', 'pay_test.go'));
+		const lens = inspectLens(new vscode.Range(0, 0, 0, 0), [{ addr: '//pay:one' }], uri).command!;
+		await vscode.commands.executeCommand(lens.command, ...lens.arguments!);
+		assert.match((await answered()).getText(), /addr: \/\/pay:one/);
+
+		const editor = await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri));
+		editor.selection = new vscode.Selection(6, 0, 6, 0);
+		await vscode.commands.executeCommand('heph.v1.actions.inspect');
+		assert.match((await answered()).getText(), /addr: .*\/\/pay:test_run@test=TestFAIL/);
+
+		// TestA has a run and a debug target.
+		const back = await vscode.window.showTextDocument(editor.document);
+		back.selection = new vscode.Selection(2, 0, 2, 0);
+		const picking = vscode.commands.executeCommand('heph.v1.actions.inspect');
+		const tab = () => vscode.window.tabGroups.all.flatMap((g) => g.tabs).find((t) => t.input instanceof vscode.TabInputWebview);
+		for (let i = 0; i < 100 && !tab(); i++) {
+			await new Promise((resolve) => setTimeout(resolve, 50));
+		}
+		assert.strictEqual(tab()?.label, 'heph: inspect target');
+		await vscode.window.tabGroups.close(tab()!);
+		await picking;
 	});
 
 	test('elapsed time', () => {

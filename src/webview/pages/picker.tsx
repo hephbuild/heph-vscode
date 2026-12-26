@@ -122,7 +122,11 @@ interface RowProps {
   onPick: (inspect: boolean) => void;
 }
 
+// The address leads every row, with or without a doc, so that a list of both
+// reads as one column of addresses.
 function Row({ id, row, query, selected, onPick }: RowProps) {
+  // Where the target's name starts, after its package.
+  const name = row.addr.indexOf(":") + 1;
   return (
     <div
       id={id}
@@ -132,14 +136,18 @@ function Row({ id, row, query, selected, onPick }: RowProps) {
       onClick={() => onPick(false)}
     >
       <div class={css.text}>
+        <div>
+          <span class={css.package}>
+            <Marked text={row.addr.slice(0, name)} query={query} />
+          </span>
+          <wbr />
+          <Marked text={row.addr.slice(name)} query={query} />
+        </div>
         {row.title && (
-          <div>
+          <div class={css.title}>
             <Marked text={row.title} query={query} />
           </div>
         )}
-        <div class={row.title ? css.below : undefined}>
-          <Marked text={row.addr} query={query} />
-        </div>
       </div>
       {row.source && (
         <span class={css.source} title={row.source.full}>

@@ -40,9 +40,12 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 4px 8px;
-  border-radius: 4px;
+  padding: 6px 8px;
   cursor: pointer;
+}
+
+.row + .row {
+  border-top: 1px solid color-mix(in srgb, var(--vscode-foreground) 15%, transparent);
 }
 
 .row:hover {
@@ -56,9 +59,14 @@
   overflow-wrap: anywhere;
 }
 
-.below,
+.package,
+.title,
 .source {
   opacity: 0.7;
+}
+
+.title {
+  font-size: 0.9em;
 }
 
 .internal .text {
@@ -91,7 +99,7 @@
   outline-offset: -1px;
 }
 
-.row[aria-selected="true"] :is(.text, .below, .source) {
+.row[aria-selected="true"] :is(.text, .package, .title, .source) {
   opacity: 1;
 }
 

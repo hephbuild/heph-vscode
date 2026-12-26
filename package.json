@@ -77,6 +77,14 @@
         "title": "heph: run at cursor…"
       },
       {
+        "command": "heph.v1.actions.inspect",
+        "title": "heph: inspect attached target…"
+      },
+      {
+        "command": "heph.v1.actions.inspectTest",
+        "title": "heph: inspect target"
+      },
+      {
         "command": "heph.v1.actions.rerun",
         "title": "heph: rerun last",
         "icon": "$(debug-rerun)"
@@ -293,6 +301,14 @@
           "when": "heph.mode == 'v1' && editorIsOpen"
         },
         {
+          "command": "heph.v1.actions.inspect",
+          "when": "heph.mode == 'v1' && editorIsOpen"
+        },
+        {
+          "command": "heph.v1.actions.inspectTest",
+          "when": "false"
+        },
+        {
           "command": "heph.v1.actions.rerun",
           "when": "heph.mode == 'v1' && heph.v1.actions.hasLast"
         },
@@ -317,6 +333,11 @@
           "command": "heph.v1.copyTargetAddress",
           "when": "heph.mode == 'v1'",
           "group": "6_copypath@90"
+        },
+        {
+          "command": "heph.v1.inspectTarget",
+          "when": "heph.mode == 'v1'",
+          "group": "6_copypath@91"
         }
       ],
       "editor/context": [
@@ -326,9 +347,19 @@
           "group": "9_cutcopypaste@90"
         },
         {
+          "command": "heph.v1.inspectTarget",
+          "when": "heph.mode == 'v1' && editorLangId == hephbuild",
+          "group": "9_cutcopypaste@91"
+        },
+        {
           "command": "heph.v1.actions.atCursor",
           "when": "heph.mode == 'v1' && resourceScheme == file && (resourcePath in heph.v1.actions.runPaths || resourcePath in heph.v1.actions.debugPaths || heph.v1.autoFetch.paused)",
           "group": "heph@1"
+        },
+        {
+          "command": "heph.v1.actions.inspect",
+          "when": "heph.mode == 'v1' && resourceScheme == file && (resourcePath in heph.v1.actions.runPaths || resourcePath in heph.v1.actions.debugPaths || heph.v1.autoFetch.paused)",
+          "group": "heph@2"
         }
       ],
       "editor/title/run": [
@@ -360,6 +391,20 @@
           "command": "heph.v1.sessions.attach",
           "when": "view == heph.v1.sessions",
           "group": "inline@1"
+        }
+      ],
+      "testing/item/context": [
+        {
+          "command": "heph.v1.actions.inspectTest",
+          "when": "controllerId == heph",
+          "group": "heph@1"
+        }
+      ],
+      "testing/item/gutter": [
+        {
+          "command": "heph.v1.actions.inspectTest",
+          "when": "controllerId == heph",
+          "group": "heph@1"
         }
       ]
     },

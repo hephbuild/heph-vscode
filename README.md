@@ -22,12 +22,13 @@ repo.
 - **Checked `.hephconfig`.** Completion and validation that match the heph
   version your workspace uses.
 - **Copy target addresses** from a `BUILD` file, or right-click any file or
-  folder to search the targets of its package. Each is listed under the first
+  folder to search the targets of its package. Each is listed with the first
   line of its doc.
-- **Inspect targets.** The button on a target in that list, or **heph: inspect
-  target**, shows its spec, definition, dependencies and dependents as heph
-  reports them, laid out to be read, every address a link to that target.
-  A slow one shows its progress and can be cancelled.
+- **Inspect targets.** See a target's spec, definition, dependencies and
+  dependents as heph reports them, laid out to be read, every address a link to
+  that target. Open it from the **inspect** button beside any run, debug or copy
+  address button, a test's context menu, the button on a target in a list, or
+  **heph: inspect target**. A slow one shows its progress and can be cancelled.
 - **Live sessions.** The *heph sessions* view in the Explorer lists the
   workspace's runs, whether a button, a terminal or an agent started them.
   Click one to attach to it.
